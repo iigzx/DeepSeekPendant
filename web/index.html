@@ -120,8 +120,8 @@
 </head>
 <body>
   <div class="card" id="card">
-    <div class="head" id="head">
-      <span class="dot"></span><span class="brand">DeepSeek</span><span class="grip">⋮⋮</span>
+    <div class="head" id="head" data-tauri-drag-region>
+      <span class="dot" data-tauri-drag-region></span><span class="brand" data-tauri-drag-region>DeepSeek</span><span class="grip" data-tauri-drag-region>⋮⋮</span>
     </div>
     <div class="main" id="main">
       <div class="amount" id="amount">¥ —</div>
@@ -240,6 +240,15 @@ function applyTimer() {
   timer = setInterval(refresh, cfg.refreshMinutes * 60 * 1000);
 }
 
+function setSize(w, h) {
+  invoke('set_window_size', { width: w, height: h }).catch(() => {});
+}
+function cardSize() {
+  return $('card').classList.contains('expanded')
+    ? { w: 224, h: 196 }
+    : { w: 200, h: 74 };
+}
+
 function ask(title, hint, value, placeholder, onOk, canCancel) {
   $('mtitle').textContent = title;
   $('mhint').innerHTML = hint || '';
@@ -249,9 +258,13 @@ function ask(title, hint, value, placeholder, onOk, canCancel) {
   input.type = (title.indexOf('Key') >= 0) ? 'password' : 'text';
   $('modal').classList.add('show');
   $('mcancel').style.display = canCancel === false ? 'none' : '';
+  // Grow the window so the dialog content is never clipped.
+  setSize(300, 150);
   input.focus();
   modalResolve = (ok) => {
     $('modal').classList.remove('show');
+    const s = cardSize();
+    setSize(s.w, s.h);
     if (ok) onOk(input.value.trim());
     modalResolve = null;
   };
@@ -290,10 +303,10 @@ function showCtx(x, y) {
 function hideCtx() { $('ctx').classList.remove('show'); }
 
 $('main').addEventListener('click', toggleExpand);
-$('head').addEventListener('mousedown', (e) => {
-  if (e.button === 0) invoke('start_dragging').catch(() => {});
-});
+// Dragging is handled natively via data-tauri-drag-region on the header.
 window.addEventListener('mouseup', async () => {
+  // Do not persist position while the dialog is open (its clicks would pin us to a corner).
+  if ($('modal').classList.contains('show')) return;
   try {
     await invoke('save_window_position');
     cfg = await invoke('load_config');

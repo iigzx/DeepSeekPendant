@@ -181,6 +181,14 @@ fn resize_window(app: AppHandle, expanded: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+// Used by the in-app input dialog so its content is never clipped.
+#[tauri::command]
+fn set_window_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+    let win = app.get_webview_window("main").ok_or("main window missing")?;
+    win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }))
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_usage_page(app: AppHandle) -> Result<(), String> {
     app.opener()
@@ -227,6 +235,7 @@ pub fn run() {
             start_dragging,
             save_window_position,
             resize_window,
+            set_window_size,
             open_usage_page,
             set_autostart,
             get_autostart,
@@ -237,10 +246,32 @@ pub fn run() {
             let cfg = read_config();
 
             if let Some(win) = app.get_webview_window("main") {
-                if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
+                // Treat a stored position clamped at the top-left corner as invalid.
+                let saved = match (cfg.x, cfg.y) {
+                    (Some(x), Some(y)) if x > 2.0 && y > 2.0 => Some((x, y)),
+                    _ => None,
+                };
+                if let Some((x, y)) = saved {
                     let _ = win.set_position(tauri::Position::Logical(
                         tauri::LogicalPosition { x, y },
                     ));
+                } else {
+                    // First run or invalid position: park near the top-right of the current monitor.
+                    let monitor = win
+                        .current_monitor()
+                        .ok()
+                        .flatten()
+                        .or_else(|| win.primary_monitor().ok().flatten());
+                    if let Some(m) = monitor {
+                        let scale = m.scale_factor();
+                        let area = m.work_area();
+                        let right = area.position.x as f64 + area.size.width as f64;
+                        let x = (right - 210.0 * scale - 12.0 * scale) / scale;
+                        let y = (area.position.y as f64 + 12.0 * scale) / scale;
+                        let _ = win.set_position(tauri::Position::Logical(
+                            tauri::LogicalPosition { x, y },
+                        ));
+                    }
                 }
             }
 
