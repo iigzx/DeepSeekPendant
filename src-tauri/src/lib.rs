@@ -182,13 +182,6 @@ fn resize_window(app: AppHandle, expanded: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_opacity(app: AppHandle, value: f64) -> Result<(), String> {
-    let win = app.get_webview_window("main").ok_or("main window missing")?;
-    win.set_opacity(value.clamp(0.3, 1.0))
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 fn open_usage_page(app: AppHandle) -> Result<(), String> {
     app.opener()
         .open_url(USAGE_URL, None::<&str>)
@@ -198,16 +191,16 @@ fn open_usage_page(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     if enabled {
-        app.autostart().enable()
+        app.autolaunch().enable()
     } else {
-        app.autostart().disable()
+        app.autolaunch().disable()
     }
     .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn get_autostart(app: AppHandle) -> Result<bool, String> {
-    app.autostart().is_enabled().map_err(|e| e.to_string())
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -234,7 +227,6 @@ pub fn run() {
             start_dragging,
             save_window_position,
             resize_window,
-            set_opacity,
             open_usage_page,
             set_autostart,
             get_autostart,
@@ -250,11 +242,10 @@ pub fn run() {
                         tauri::LogicalPosition { x, y },
                     ));
                 }
-                let _ = win.set_opacity(cfg.opacity);
             }
 
             if cfg.autostart {
-                let _ = app.autostart().enable();
+                let _ = app.autolaunch().enable();
             }
 
             let refresh = MenuItem::with_id(app, "refresh", "刷新余额", true, None::<&str>)?;

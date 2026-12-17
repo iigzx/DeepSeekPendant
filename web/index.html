@@ -350,7 +350,7 @@ $('ctx').addEventListener('click', async (e) => {
   } else if (cmd === 'opacity') {
     ask('透明度', '输入 30–100。100 为完全不透明。', String(Math.round(cfg.opacity * 100)), '100', async (v) => {
       cfg.opacity = clampInt(v, 30, 100, 100) / 100;
-      await invoke('set_opacity', { value: cfg.opacity });
+      document.body.style.opacity = String(cfg.opacity);
       await persist();
     });
   } else if (cmd === 'quit') await invoke('exit_app');
@@ -365,6 +365,7 @@ listen('tray-toggle', () => toggleExpand());
 (async function init() {
   try {
     cfg = await invoke('load_config');
+    document.body.style.opacity = String(cfg.opacity);
     try { cfg.autostart = await invoke('get_autostart'); } catch (_) {}
     const path = await invoke('get_config_path');
     console.log('config:', path);

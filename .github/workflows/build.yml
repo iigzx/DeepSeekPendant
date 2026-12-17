@@ -22,6 +22,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+
       - name: Install Node
         uses: actions/setup-node@v4
         with:
