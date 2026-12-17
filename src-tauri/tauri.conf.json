@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.kai.deepseekpendant",
   "build": {
-    "frontendDist": "../"
+    "frontendDist": "../web"
   },
   "app": {
     "withGlobalTauri": true,
