@@ -1,0 +1,112 @@
+name: Build 4 packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        run: npm install
+
+      # ---------- Build 1: NSIS installer with OFFLINE WebView2 runtime ----------
+      - name: Build installer with offline WebView2 runtime
+        run: npx tauri build
+
+      - name: Collect artifacts (with runtime)
+        shell: pwsh
+        run: |
+          $exe = "src-tauri/target/release/deepseek-pendant.exe"
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer not found" }
+          Copy-Item $nsis.FullName "DeepSeekPendant-setup-withRuntime.exe"
+
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2124701" -OutFile "MicrosoftEdgeWebView2RuntimeInstallerX64.exe" -MaximumRedirection 10
+          if (-not (Test-Path "MicrosoftEdgeWebView2RuntimeInstallerX64.exe")) { throw "WebView2 offline installer download failed" }
+
+          New-Item -ItemType Directory -Force "pkg-portable-with-runtime" | Out-Null
+          Copy-Item $exe "pkg-portable-with-runtime/DeepSeekPendant.exe"
+          Copy-Item "MicrosoftEdgeWebView2RuntimeInstallerX64.exe" "pkg-portable-with-runtime/"
+          Set-Content -Path "pkg-portable-with-runtime/安装运行时.bat" -Value @("@echo off", "echo Installing WebView2 Runtime (offline)...", "MicrosoftEdgeWebView2RuntimeInstallerX64.exe /silent /install", "echo Done. You can now run DeepSeekPendant.exe.") -Encoding ASCII
+          Set-Content -Path "pkg-portable-with-runtime/说明.txt" -Value @("1. 如需先装运行时，双击 安装运行时.bat（完全离线，约 280MB）。", "2. 双击 DeepSeekPendant.exe 启动；首次运行会要求填写 DeepSeek API Key。", "3. config.json 优先写在 exe 同级目录，若只读则回退到 %APPDATA%/DeepSeekPendant/。") -Encoding UTF8
+          Compress-Archive -Path "pkg-portable-with-runtime/*" -DestinationPath "DeepSeekPendant-portable-withRuntime.zip" -CompressionLevel Optimal
+
+      # ---------- Build 2: NSIS installer without touching WebView2 runtime ----------
+      - name: Switch bundler to skip WebView2
+        shell: pwsh
+        run: |
+          python -c "import json,io; p='src-tauri/tauri.conf.json'; d=json.load(io.open(p,encoding='utf-8')); d['bundle']['windows']['webviewInstallMode']={'type':'skip'}; io.open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False,indent=2))"
+
+      - name: Build NSIS installer (no runtime)
+        run: npx tauri build
+
+      - name: Collect artifacts (no runtime)
+        shell: pwsh
+        run: |
+          $exe = "src-tauri/target/release/deepseek-pendant.exe"
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer not found" }
+          Copy-Item $nsis.FullName "DeepSeekPendant-setup.exe"
+
+          New-Item -ItemType Directory -Force "pkg-portable-no-runtime" | Out-Null
+          Copy-Item $exe "pkg-portable-no-runtime/DeepSeekPendant.exe"
+          Set-Content -Path "pkg-portable-no-runtime/说明.txt" -Value @("免运行时便携版：要求系统已安装 WebView2（Win10 1803+ / Win11 自带）。", "首次运行会弹框填写 DeepSeek API Key。", "config.json 优先写在 exe 同级目录。") -Encoding UTF8
+          Compress-Archive -Path "pkg-portable-no-runtime/*" -DestinationPath "DeepSeekPendant-portable.zip" -CompressionLevel Optimal
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeepSeekPendant-packages
+          if-no-files-found: error
+          path: |
+            DeepSeekPendant-portable-withRuntime.zip
+            DeepSeekPendant-portable.zip
+            DeepSeekPendant-setup-withRuntime.exe
+            DeepSeekPendant-setup.exe
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.1.0-dispatch-{0}', github.run_number) }}
+          name: DeepSeekPendant ${{ github.ref_type == 'tag' && github.ref_name || github.run_number }}
+          draft: false
+          prerelease: false
+          files: |
+            DeepSeekPendant-portable-withRuntime.zip
+            DeepSeekPendant-portable.zip
+            DeepSeekPendant-setup-withRuntime.exe
+            DeepSeekPendant-setup.exe
+          body: |
+            DeepSeek 余额桌面挂件（Tauri v2 / Windows x64）
+
+            | 包 | 说明 |
+            |---|---|
+            | portable-withRuntime.zip | 便携版 + WebView2 离线安装包（完全离线可装） |
+            | portable.zip | 便携版，要求系统已装 WebView2 |
+            | setup-withRuntime.exe | 安装版，安装时嵌入离线 WebView2 |
+            | setup.exe | 安装版，不动运行时 |
+
+            首次运行填写 DeepSeek API Key，配置文件写在本机（exe 同级优先，失败回退 %APPDATA%/DeepSeekPendant/）。
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
