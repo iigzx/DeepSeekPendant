@@ -1,7 +1,10 @@
 name: Build packages
 
 on:
+  # Every push to main → fast build (2 small packages, artifact only). Handy when the API is down.
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -18,8 +21,8 @@ jobs:
   build:
     runs-on: windows-latest
     env:
-      # Full build (4 packages + Release) when triggered by a version tag, or when explicitly requested.
-      FULL: ${{ github.event_name == 'push' || inputs.full }}
+      # Full build (4 packages + Release) only for a version tag, or when explicitly requested.
+      FULL: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || inputs.full }}
 
     steps:
       - name: Checkout
