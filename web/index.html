@@ -280,15 +280,16 @@ function cursorState(info) {
   return { edgeNear, inWin };
 }
 function scheduleSlideIn(delay) {
-  if (!edgeDock) return;
-  clearEdgeHideTimer();
+  // Idempotent: must NOT reset an already-pending timer, otherwise the fast poll
+  // (every 180ms) would keep clearing it and it would never fire.
+  if (!edgeDock || edgeHideTimer) return;
   edgeHideTimer = setTimeout(() => {
+    edgeHideTimer = null;
     if (dragging || !edgeShown) return;
     invoke('get_cursor_edge').then((info) => {
       const st = cursorState(info);
       // Stay open while the pointer hugs the edge or sits on the widget itself.
-      if (st.edgeNear || st.inWin) scheduleSlideIn(700);
-      else slideIn();
+      if (!(st.edgeNear || st.inWin)) slideIn();
     }).catch(() => slideIn());
   }, delay);
 }
@@ -377,8 +378,16 @@ function edgePoll() {
   if (!edgeDock || dragging || $('modal').classList.contains('show')) return;
   invoke('get_cursor_edge').then((info) => {
     const st = cursorState(info);
-    if (!edgeShown && st.edgeNear) slideOut();
-    else if (edgeShown && !(st.edgeNear || st.inWin)) scheduleSlideIn(700);
+    if (!edgeShown) {
+      // Hidden: slide out once the pointer reaches the docked edge.
+      if (st.edgeNear) { clearEdgeHideTimer(); slideOut(); }
+    } else if (st.edgeNear || st.inWin) {
+      // Pointer is on/near the widget → cancel any pending auto-hide.
+      clearEdgeHideTimer();
+    } else {
+      // Pointer moved away → schedule a one-shot auto-hide.
+      scheduleSlideIn(700);
+    }
   }).catch(() => {});
 }
 setInterval(edgePoll, 180);

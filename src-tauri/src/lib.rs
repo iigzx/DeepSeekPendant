@@ -285,7 +285,9 @@ fn dock_window(app: AppHandle, edge: String, show: bool) -> Result<(), String> {
     let size = win.inner_size().map_err(|e| e.to_string())?;
     let cur_y = win.inner_position().map_err(|e| e.to_string())?.y;
     let w = size.width as i32;
-    let peek = 16; // physical px left visible when hidden
+    // Width of the strip left visible when hidden (≈14 logical px, scales with DPI).
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let peek = (14.0 * scale).round() as i32;
     let x = if edge == "left" {
         if show { work_x + 6 } else { work_x - w + peek }
     } else {
