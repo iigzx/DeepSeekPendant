@@ -1,5 +1,6 @@
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -192,6 +193,26 @@ fn set_window_size(app: AppHandle, width: f64, height: f64) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
+struct MoveState {
+    t: Instant,
+    x: i32,
+    y: i32,
+    pending: bool,
+}
+
+/// Whether the physical left mouse button is currently held down.
+#[cfg(windows)]
+fn left_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    // VK_LBUTTON = 0x01; high bit set means pressed.
+    unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 }
+}
+
+#[cfg(not(windows))]
+fn left_button_down() -> bool {
+    false
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct EdgeInfo {
     work_x: i32,
@@ -218,13 +239,24 @@ fn monitor_work_area(win: &WebviewWindow) -> (i32, i32, u32, u32) {
     }
 }
 
-/// Cursor X (physical px) and the current monitor's left/right edges.
+/// Global cursor position (physical px) plus the window rect and monitor edges.
 #[tauri::command]
-fn get_cursor_edge(app: AppHandle) -> Result<(f64, i32, i32), String> {
+fn get_cursor_edge(app: AppHandle) -> Result<serde_json::Value, String> {
     let win = app.get_webview_window("main").ok_or("main window missing")?;
-    let cursor = win.cursor_position().map_err(|e| e.to_string())?.x;
+    let c = win.cursor_position().map_err(|e| e.to_string())?;
+    let pos = win.inner_position().map_err(|e| e.to_string())?;
+    let size = win.inner_size().map_err(|e| e.to_string())?;
     let (work_x, _, work_w, _) = monitor_work_area(&win);
-    Ok((cursor, work_x, work_x + work_w as i32))
+    Ok(serde_json::json!({
+        "cx": c.x,
+        "cy": c.y,
+        "winX": pos.x,
+        "winY": pos.y,
+        "winW": size.width,
+        "winH": size.height,
+        "left": work_x,
+        "right": work_x + work_w as i32,
+    }))
 }
 
 #[tauri::command]
@@ -364,6 +396,96 @@ pub fn run() {
                 if let Some(ref edge) = cfg.edge_dock {
                     let _ = dock_window(app.handle().clone(), edge.clone(), false);
                 }
+
+                // Native caption dragging swallows the webview's mouseup, so detect the end
+                // of a drag on the Rust side via WindowEvent::Moved + debounce.
+                let move_state = Arc::new(Mutex::new(MoveState {
+                    t: Instant::now(),
+                    x: 0,
+                    y: 0,
+                    pending: false,
+                }));
+                {
+                    let ms = move_state.clone();
+                    win.on_window_event(move |event| {
+                        if let tauri::WindowEvent::Moved(pos) = event {
+                            let mut s = ms.lock().unwrap();
+                            s.t = Instant::now();
+                            s.x = pos.x;
+                            s.y = pos.y;
+                            s.pending = true;
+                        }
+                    });
+                }
+                let ah = app.handle().clone();
+                let ms = move_state.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_millis(150));
+                    let fire = {
+                        let s = ms.lock().unwrap();
+                        if s.pending && s.t.elapsed() >= Duration::from_millis(400) {
+                            Some((s.x, s.y))
+                        } else {
+                            None
+                        }
+                    };
+                    let (x, y) = match fire {
+                        Some(v) => v,
+                        None => continue,
+                    };
+                    // A pause mid-drag is not the end of a drag: wait until the button is released.
+                    if left_button_down() {
+                        continue;
+                    }
+                    {
+                        let mut s = ms.lock().unwrap();
+                        s.pending = false;
+                    }
+                    let _ = ah.emit("drag-end", ());
+                    let win = match ah.get_webview_window("main") {
+                        Some(w) => w,
+                        None => continue,
+                    };
+                    let (work_x, _work_y, work_w, _work_h) = monitor_work_area(&win);
+                    let size = match win.inner_size() {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    let th = 80i32;
+                    let left_gap = x - work_x;
+                    let right_gap = (work_x + work_w as i32) - (x + size.width as i32);
+                    let edge = if left_gap <= th {
+                        Some("left")
+                    } else if right_gap <= th {
+                        Some("right")
+                    } else {
+                        None
+                    };
+                    let mut cfg = read_config();
+                    match edge {
+                        Some(e) => {
+                            if cfg.edge_dock.as_deref() != Some(e) {
+                                cfg.edge_dock = Some(e.to_string());
+                                cfg.x = None;
+                                cfg.y = None;
+                                let _ = write_config(&cfg);
+                                let _ = dock_window(ah.clone(), e.to_string(), false);
+                                let _ = ah.emit("edge-dock", e);
+                            }
+                        }
+                        None => {
+                            let scale = win.scale_factor().unwrap_or(1.0);
+                            let was_docked = cfg.edge_dock.is_some();
+                            cfg.edge_dock = None;
+                            cfg.x = Some(x as f64 / scale);
+                            cfg.y = Some(y as f64 / scale);
+                            let _ = write_config(&cfg);
+                            if was_docked {
+                                let _ = ah.emit("edge-undock", ());
+                            }
+                        }
+                    }
+                });
             }
 
             if cfg.autostart {
