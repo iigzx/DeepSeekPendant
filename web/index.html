@@ -93,8 +93,7 @@
   button.primary:hover { filter: brightness(1.1); }
 
   /* The 16 DIP peek strip. It is the only part of the window on-screen while
-     hidden. Keep the tab neutral so it reads as a handle without a colored
-     border or glow around the card. */
+     hidden. Use DeepSeek blue with a white grip, without shadows or glow. */
   .dock-rail {
     position: absolute; top: 0; bottom: 0; width: 16px;
     display: none; z-index: 30; pointer-events: none;
@@ -103,17 +102,17 @@
   body.dock-hidden.rail-right .dock-rail {
     display: block; left: 0;
     border-radius: 0 8px 8px 0;
-    background: linear-gradient(90deg, #1c1f26, rgba(28,31,38,.78) 68%, rgba(28,31,38,0));
+    background: linear-gradient(90deg, #4d6bfe, rgba(77,107,254,.88) 68%, rgba(77,107,254,0));
   }
   body.dock-hidden.rail-left .dock-rail {
     display: block; right: 0;
     border-radius: 8px 0 0 8px;
-    background: linear-gradient(270deg, #1c1f26, rgba(28,31,38,.78) 68%, rgba(28,31,38,0));
+    background: linear-gradient(270deg, #4d6bfe, rgba(77,107,254,.88) 68%, rgba(77,107,254,0));
   }
   .dock-rail::before {
     content: ""; position: absolute; top: 50%; width: 4px; height: 34px;
     margin-top: -17px; border-radius: 4px;
-    background: #b8bdc7;
+    background: rgba(255,255,255,.9);
     box-shadow: none;
   }
   body.rail-right .dock-rail::before { left: 3px; }
