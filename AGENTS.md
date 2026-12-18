@@ -1,0 +1,37 @@
+# AGENTS.md（DeepSeekPendant）
+
+> DeepSeek 余额桌面挂件（Tauri v2 / Windows x64）。源码在 `src-tauri/`，前端是单文件 `web/index.html`（无 npm 前端依赖，用 `window.__TAURI__` 全局）。
+> 仓库：https://github.com/iigzx/DeepSeekPendant
+
+## 构建策略（重要）
+
+**默认只编「免运行时」两个包，快；发版才出全部四个包。**
+
+- 快速路径（默认）：`webviewInstallMode = skip` → 产出 `portable.zip` + `setup.exe`，约 2–4 分钟（有 Rust 缓存时）。
+- 完整路径：额外编 `offlineInstaller`（内嵌 WebView2 离线运行时，需下 ~285MB）→ 产出 `portable-withRuntime.zip` + `setup-withRuntime.exe`，多约 13 分钟。
+- 触发规则（`.github/workflows/build.yml`）：
+  - **推 `v*` tag** → 自动走完整路径并创建 Release。
+  - **手动 `workflow_dispatch`** → 默认快速路径，只上传 workflow artifact（不出 Release）；勾选 `full=true` 才走完整路径 + Release。
+- 结论：迭代调试时不要打 tag，用 Actions 页面手动 Run workflow 拿 artifact；确认稳定后再打 tag 出四包。
+
+## 复用坑（都是踩过的）
+
+- `tauri.conf.json > build.frontendDist` **必须指向独立目录**（本项目是 `../web`）。指到项目根会把 `src-tauri/`、`target/`、`node_modules/` 一起当静态资源，bundler 直接报错。
+- `tauri-plugin-autostart` 的扩展方法名是 **`autolaunch()`**，不是 `autostart()`。
+- Tauri v2 **没有 `WebviewWindow::set_opacity`**；透明度改用前端 `document.body.style.opacity` 实现。
+- 二进制要调用 lib 时必须声明 **`[lib] name = "deepseek_pendant_lib"`**，否则 `main.rs` 里 `deepseek_pendant_lib::run()` 报 E0433。
+- 原生 `data-tauri-drag-region` 需要额外 ACL 权限；本项目改用 **JS `invoke('start_dragging')`** 拖动（已验证可用）。
+- 私有仓库的 release 资产直链未授权会 404；`gh release download` 大文件可能 HTTP2 GOAWAY → 用 `GODEBUG=http2client=0` + `gh api` 带 `Accept: application/octet-stream` 下载。
+- 本机 Watt Toolkit 常把 `api.github.com` 整域名掐成 502（github.com 页面仍通）→ 构建进度改用 release/actions **页面** grep 判断。
+
+## 功能要点
+
+- 数据源：`GET https://api.deepseek.com/user/balance`（Bearer API Key）。
+- 配置文件 `config.json`：exe 同级优先，只读则回退 `%APPDATA%\DeepSeekPendant\`；API Key 做 XOR+base64 简单混淆。
+- 贴边自动隐藏（火绒式）：拖到屏幕左右边缘 90px 内 → `dock_window` 吸附并只留 16px 缩进；前端 `setInterval` 轮询 `get_cursor_edge`（真实光标位置）判断靠近/离开，滑出/缩回。
+- 右键菜单：刷新 / 打开用量页 / 刷新间隔 / 设置 Key / 清空 Key / 开机自启 / 透明度 / 贴左 / 贴右 / 取消贴边 / 退出。
+
+## 约定
+
+- 改完跑静态校验：抽出 `<script>` 用 `node --check`；`tauri.conf.json` 用 `json.load` 验证。
+- 本地无 Rust 工具链，编译交给 GitHub Actions。

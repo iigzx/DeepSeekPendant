@@ -1,10 +1,15 @@
-name: Build 4 packages
+name: Build packages
 
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      full:
+        description: "同时编译带运行时的两个大包（慢，约 +13 分钟）并发布 Release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -12,6 +17,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # Full build (4 packages + Release) when triggered by a version tag, or when explicitly requested.
+      FULL: ${{ github.event_name == 'push' || inputs.full }}
 
     steps:
       - name: Checkout
@@ -33,11 +41,41 @@ jobs:
       - name: Install Tauri CLI
         run: npm install
 
-      # ---------- Build 1: NSIS installer with OFFLINE WebView2 runtime ----------
-      - name: Build installer with offline WebView2 runtime
+      # ================= Fast path: no WebView2 runtime =================
+      - name: Use skip WebView2 mode
+        shell: pwsh
+        run: |
+          python -c "import json,io; p='src-tauri/tauri.conf.json'; d=json.load(io.open(p,encoding='utf-8')); d['bundle']['windows']['webviewInstallMode']={'type':'skip'}; io.open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False,indent=2))"
+
+      - name: Build (no runtime)
+        run: npx tauri build
+
+      - name: Collect artifacts (no runtime)
+        shell: pwsh
+        run: |
+          $exe = "src-tauri/target/release/deepseek-pendant.exe"
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer not found" }
+          Copy-Item $nsis.FullName "DeepSeekPendant-setup.exe"
+
+          New-Item -ItemType Directory -Force "pkg-portable-no-runtime" | Out-Null
+          Copy-Item $exe "pkg-portable-no-runtime/DeepSeekPendant.exe"
+          Set-Content -Path "pkg-portable-no-runtime/说明.txt" -Value @("免运行时便携版：要求系统已安装 WebView2（Win10 1803+ / Win11 自带）。", "首次运行会弹框填写 DeepSeek API Key。", "config.json 优先写在 exe 同级目录，若只读则回退到 %APPDATA%/DeepSeekPendant/。") -Encoding UTF8
+          Compress-Archive -Path "pkg-portable-no-runtime/*" -DestinationPath "DeepSeekPendant-portable.zip" -CompressionLevel Optimal
+
+      # ================= Heavy path: with offline WebView2 runtime =================
+      - name: Use offline WebView2 mode
+        if: env.FULL == 'true'
+        shell: pwsh
+        run: |
+          python -c "import json,io; p='src-tauri/tauri.conf.json'; d=json.load(io.open(p,encoding='utf-8')); d['bundle']['windows']['webviewInstallMode']={'type':'offlineInstaller'}; io.open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False,indent=2))"
+
+      - name: Build (offline WebView2 runtime)
+        if: env.FULL == 'true'
         run: npx tauri build
 
       - name: Collect artifacts (with runtime)
+        if: env.FULL == 'true'
         shell: pwsh
         run: |
           $exe = "src-tauri/target/release/deepseek-pendant.exe"
@@ -55,40 +93,20 @@ jobs:
           Set-Content -Path "pkg-portable-with-runtime/说明.txt" -Value @("1. 如需先装运行时，双击 安装运行时.bat（完全离线，约 280MB）。", "2. 双击 DeepSeekPendant.exe 启动；首次运行会要求填写 DeepSeek API Key。", "3. config.json 优先写在 exe 同级目录，若只读则回退到 %APPDATA%/DeepSeekPendant/。") -Encoding UTF8
           Compress-Archive -Path "pkg-portable-with-runtime/*" -DestinationPath "DeepSeekPendant-portable-withRuntime.zip" -CompressionLevel Optimal
 
-      # ---------- Build 2: NSIS installer without touching WebView2 runtime ----------
-      - name: Switch bundler to skip WebView2
-        shell: pwsh
-        run: |
-          python -c "import json,io; p='src-tauri/tauri.conf.json'; d=json.load(io.open(p,encoding='utf-8')); d['bundle']['windows']['webviewInstallMode']={'type':'skip'}; io.open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False,indent=2))"
-
-      - name: Build NSIS installer (no runtime)
-        run: npx tauri build
-
-      - name: Collect artifacts (no runtime)
-        shell: pwsh
-        run: |
-          $exe = "src-tauri/target/release/deepseek-pendant.exe"
-          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*setup.exe" | Select-Object -First 1
-          if (-not $nsis) { throw "NSIS installer not found" }
-          Copy-Item $nsis.FullName "DeepSeekPendant-setup.exe"
-
-          New-Item -ItemType Directory -Force "pkg-portable-no-runtime" | Out-Null
-          Copy-Item $exe "pkg-portable-no-runtime/DeepSeekPendant.exe"
-          Set-Content -Path "pkg-portable-no-runtime/说明.txt" -Value @("免运行时便携版：要求系统已安装 WebView2（Win10 1803+ / Win11 自带）。", "首次运行会弹框填写 DeepSeek API Key。", "config.json 优先写在 exe 同级目录。") -Encoding UTF8
-          Compress-Archive -Path "pkg-portable-no-runtime/*" -DestinationPath "DeepSeekPendant-portable.zip" -CompressionLevel Optimal
-
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: DeepSeekPendant-packages
           if-no-files-found: error
           path: |
-            DeepSeekPendant-portable-withRuntime.zip
             DeepSeekPendant-portable.zip
-            DeepSeekPendant-setup-withRuntime.exe
             DeepSeekPendant-setup.exe
+            DeepSeekPendant-portable-withRuntime.zip
+            DeepSeekPendant-setup-withRuntime.exe
 
+      # ================= Release (full build only) =================
       - name: Create GitHub Release
+        if: env.FULL == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.1.0-dispatch-{0}', github.run_number) }}
