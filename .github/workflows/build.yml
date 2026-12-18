@@ -53,6 +53,9 @@ jobs:
       - name: Build (no runtime)
         run: npx tauri build
 
+      - name: Test dock geometry and config migration
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release --lib -- --nocapture
+
       - name: Collect artifacts (no runtime)
         shell: pwsh
         run: |
