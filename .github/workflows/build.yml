@@ -107,6 +107,24 @@ jobs:
             DeepSeekPendant-portable-withRuntime.zip
             DeepSeekPendant-setup-withRuntime.exe
 
+      # Fast build → refresh a rolling pre-release so the 2 small packages always have a stable URL:
+      #   https://github.com/iigzx/DeepSeekPendant/releases/download/fast/DeepSeekPendant-portable.zip
+      - name: Refresh rolling "fast" pre-release
+        if: env.FULL != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fast
+          name: "Latest (no WebView2 runtime)"
+          prerelease: true
+          files: |
+            DeepSeekPendant-portable.zip
+            DeepSeekPendant-setup.exe
+          body: |
+            Rolling build from `main` — only the two small packages (require WebView2, Win10 1803+/Win11 has it).
+            自动更新，每次 push main 覆盖。
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       # ================= Release (full build only) =================
       - name: Create GitHub Release
         if: env.FULL == 'true'
