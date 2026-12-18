@@ -912,7 +912,7 @@ pub fn reanchor_after_resize(
 }
 
 #[tauri::command]
-pub fn start_dragging(app: AppHandle, dock: State<'_, DockShared>) -> Result<(), String> {
+pub async fn start_dragging(app: AppHandle, dock: State<'_, DockShared>) -> Result<(), String> {
     let win = app.get_webview_window("main").ok_or("main window missing")?;
     {
         let mut s = dock
@@ -937,7 +937,7 @@ pub fn start_dragging(app: AppHandle, dock: State<'_, DockShared>) -> Result<(),
 }
 
 #[tauri::command]
-pub fn get_dock_state(dock: State<'_, DockShared>) -> Result<DockSnapshot, String> {
+pub async fn get_dock_state(dock: State<'_, DockShared>) -> Result<DockSnapshot, String> {
     let s = dock
         .0
         .lock()
@@ -967,7 +967,7 @@ pub fn get_cursor_viewport(app: AppHandle) -> Result<ViewportPoint, String> {
 }
 
 #[tauri::command]
-pub fn dock_to(
+pub async fn dock_to(
     app: AppHandle,
     dock: State<'_, DockShared>,
     edge: String,
@@ -1009,7 +1009,7 @@ pub fn dock_to(
 }
 
 #[tauri::command]
-pub fn undock(app: AppHandle, dock: State<'_, DockShared>) -> Result<(), String> {
+pub async fn undock(app: AppHandle, dock: State<'_, DockShared>) -> Result<(), String> {
     let win = app.get_webview_window("main").ok_or("main window missing")?;
     let rect = window_rect(&win)?;
     let mut s = dock
@@ -1067,7 +1067,7 @@ pub fn undock(app: AppHandle, dock: State<'_, DockShared>) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn set_ui_blocked(
+pub async fn set_ui_blocked(
     app: AppHandle,
     dock: State<'_, DockShared>,
     blocked: bool,

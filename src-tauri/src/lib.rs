@@ -255,8 +255,12 @@ fn save_config(config: AppConfig) -> Result<String, String> {
     Ok(config_path().to_string_lossy().to_string())
 }
 
+// The dock loop holds its mutex while dispatching window operations to the
+// main thread. Every command which acquires that mutex must run off the main
+// thread, otherwise a resize/menu request during a reveal animation can
+// deadlock the event loop (the UI stops responding).
 #[tauri::command]
-fn resize_window(
+async fn resize_window(
     app: AppHandle,
     dock: State<'_, DockShared>,
     expanded: bool,
@@ -270,7 +274,7 @@ fn resize_window(
 
 // Used by the in-app input dialog so its content is never clipped.
 #[tauri::command]
-fn set_window_size(
+async fn set_window_size(
     app: AppHandle,
     dock: State<'_, DockShared>,
     width: f64,
@@ -388,9 +392,16 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            dock::handle_tray_click(app, &tray_dock, &win);
-                        }
+                        // Tray callbacks run on the event-loop thread. Never
+                        // wait for the dock mutex there: the dock loop may be
+                        // waiting for this thread to run a window operation.
+                        let app = app.clone();
+                        let dock = tray_dock.clone();
+                        std::thread::spawn(move || {
+                            if let Some(win) = app.get_webview_window("main") {
+                                dock::handle_tray_click(&app, &dock, &win);
+                            }
+                        });
                     }
                 })
                 .build(app)?;
