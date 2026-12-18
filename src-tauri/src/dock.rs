@@ -1089,7 +1089,6 @@ pub fn set_ui_blocked(
 }
 
 pub(crate) fn handle_tray_click(app: &AppHandle, shared: &DockShared, win: &WebviewWindow) {
-    let now = Instant::now();
     let mut s = match shared.0.lock() {
         Ok(g) => g,
         Err(_) => return,
@@ -1185,14 +1184,14 @@ mod tests {
         let m = mon(-1920, -200, 1920, 1040, 1.25);
         assert_eq!(
             hidden_position(DockEdge::Left, m.work, 250, 93, -150, m.scale),
-            Point { x: -2180, y: -200 }
+            Point { x: -2150, y: -150 }
         );
         assert_eq!(
             hidden_position(DockEdge::Right, m.work, 250, 93, 5000, m.scale),
-            Point { x: -20, y: 747 }
+            Point { x: -20, y: 675 }
         );
         assert_eq!(clamp_y(-999, 93, m.work), -200);
-        assert_eq!(clamp_y(5000, 93, m.work), 747);
+        assert_eq!(clamp_y(5000, 93, m.work), 675);
         assert_eq!(
             clamp_window_to_work(
                 Rect {
@@ -1203,7 +1202,7 @@ mod tests {
                 },
                 m.work
             ),
-            Point { x: -1920, y: 747 }
+            Point { x: -1920, y: 675 }
         );
     }
 

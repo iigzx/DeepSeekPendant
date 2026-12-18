@@ -13,6 +13,7 @@
   - **推 `v*` tag** → 自动走完整路径并创建 Release。
   - **手动 `workflow_dispatch`** → 默认快速路径，只上传 workflow artifact（不出 Release）；勾选 `full=true` 才走完整路径 + Release。
 - 结论：迭代调试时不要打 tag，用 Actions 页面手动 Run workflow 拿 artifact；确认稳定后再打 tag 出四包。
+- 快速构建后自动运行 `cargo test --release --lib`：覆盖轨道/展开几何和旧配置迁移，CI 必须通过才进入打包上传。
 
 ## 复用坑（都是踩过的）
 
@@ -28,10 +29,12 @@
 
 - 数据源：`GET https://api.deepseek.com/user/balance`（Bearer API Key）。
 - 配置文件 `config.json`：exe 同级优先，只读则回退 `%APPDATA%\DeepSeekPendant\`；API Key 做 XOR+base64 简单混淆。
-- 贴边自动隐藏（火绒式）：拖到屏幕左右边缘 90px 内 → `dock_window` 吸附并只留 16px 缩进；前端 `setInterval` 轮询 `get_cursor_edge`（真实光标位置）判断靠近/离开，滑出/缩回。
+- 贴边自动隐藏（火绒式）：`src-tauri/src/dock.rs` 的原生控制器独占光标检测、动画、拖拽松手判定和 700ms 隐藏宽限；前端不轮询、不维护隐藏定时器。拖到屏幕左右边缘 90px 内松手才吸附；隐藏时留 16 DIP 可见轨道（蓝紫提示条），光标靠近轨道 32 DIP 内展开，离开后收回。启动时若上次为贴边状态则保持隐藏，只留轨道。
+- 右键菜单、设置 Key 弹窗通过 `set_ui_blocked(true)` 阻止控制器自动隐藏；窗口按需扩大并限制在工作区内，菜单用 `get_cursor_viewport` 的真实光标坐标定位；关闭后恢复原卡片尺寸。卡片展开/收起也由原生控制器重锚，不再用几何推算的轮询。
 - 右键菜单：刷新 / 打开用量页 / 刷新间隔 / 设置 Key / 清空 Key / 开机自启 / 透明度 / 贴左 / 贴右 / 取消贴边 / 退出。
 
 ## 约定
 
 - 改完跑静态校验：抽出 `<script>` 用 `node --check`；`tauri.conf.json` 用 `json.load` 验证。
 - 本地无 Rust 工具链，编译交给 GitHub Actions。
+- UI 设置（Key、刷新间隔、透明度、开机自启）与窗口几何分锁保存；前端只提交 UI 字段，旧配置 `x/y/edgeDock` 由 `AppConfig` 自动迁移到 `floatX/floatY/dockMonitor/dockY`，不丢 Key。驱动和控制面板操作需系统前台输入时用 `computer-use`；本会话 Windows 拒绝前台激活时不要用脚本伪造输入，应如实记录未完成的交互项。
