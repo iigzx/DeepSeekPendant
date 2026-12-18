@@ -27,12 +27,12 @@
     background: rgba(13, 16, 23, .86);
     border: 1px solid var(--line);
     border-radius: 13px;
-    box-shadow: 0 12px 34px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.05);
+    box-shadow: none;
     backdrop-filter: blur(18px);
     display: flex; flex-direction: column;
     padding: 0 11px;
   }
-  body.docked .card { border-color: rgba(77, 107, 254, .32); }
+  body.docked .card { border-color: var(--line); }
   /* When a menu/dialog grows the native window, keep the card at its normal
      visual size in the top-left corner instead of stretching its glass panel. */
   body.aux-open .card {
