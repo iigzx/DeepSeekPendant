@@ -32,6 +32,9 @@
     display: flex; flex-direction: column;
     padding: 0 11px;
   }
+  /* During the collapse animation the card is temporarily smaller than the
+     still-expanded native window. Pin it by left/top and clip the fading detail. */
+  .card.collapsing { right: auto; bottom: auto; overflow: hidden; }
   body.docked .card { border-color: var(--line); }
   /* When a menu/dialog grows the native window, keep the card at its normal
      visual size in the top-left corner instead of stretching its glass panel. */
@@ -92,31 +95,27 @@
   button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
   button.primary:hover { filter: brightness(1.1); }
 
-  /* The 16 DIP peek strip. It is the only part of the window on-screen while
-     hidden. Use DeepSeek blue with a white grip, without shadows or glow. */
+  /* The 16 DIP peek strip. Keep a smaller, fully opaque DeepSeek-blue capsule
+     inside it, flush with the screen edge, with a tiny centered white grip.
+     All four corners stay visibly round; no shadows or glow. */
   .dock-rail {
-    position: absolute; top: 0; bottom: 0; width: 16px;
+    position: absolute; top: 50%; width: 12px; height: 48px; margin-top: -24px;
     display: none; z-index: 30; pointer-events: none;
+    border-radius: 999px; background: var(--blue); box-shadow: none;
   }
   body.dock-hidden .card { visibility: hidden; }
   body.dock-hidden.rail-right .dock-rail {
-    display: block; left: 0;
-    border-radius: 0 8px 8px 0;
-    background: linear-gradient(90deg, #4d6bfe, rgba(77,107,254,.88) 68%, rgba(77,107,254,0));
+    display: block; left: 4px;
   }
   body.dock-hidden.rail-left .dock-rail {
-    display: block; right: 0;
-    border-radius: 8px 0 0 8px;
-    background: linear-gradient(270deg, #4d6bfe, rgba(77,107,254,.88) 68%, rgba(77,107,254,0));
+    display: block; right: 4px;
   }
   .dock-rail::before {
-    content: ""; position: absolute; top: 50%; width: 3px; height: 24px;
-    margin-top: -12px; border-radius: 3px;
-    background: rgba(255,255,255,.9);
+    content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 16px;
+    margin: -8px 0 0 -1px; border-radius: 999px;
+    background: rgba(255,255,255,.92);
     box-shadow: none;
   }
-  body.rail-right .dock-rail::before { left: 3px; }
-  body.rail-left .dock-rail::before { right: 3px; }
 
   .modal {
     position: absolute; inset: 0; display: none; z-index: 50;
@@ -218,6 +217,7 @@ const MODAL_SIZE = { w: 300, h: 150 };
 // Wide enough for the full context menu even when opened near the bottom of
 // an expanded card. Rust re-anchors the grown window inside the work area.
 const CTX_WINDOW_SIZE = { w: 300, h: 420 };
+const COLLAPSE_DURATION_MS = 180;
 
 let cfg = null;
 let balance = null;
@@ -225,6 +225,8 @@ let lastAt = 0;
 let lastErr = '';
 let timer = null;
 let expanded = false;
+let collapsePromise = null;
+let expandPromise = null;
 let modalOpen = false;
 let modalState = null; // { onOk }
 let ctxOpen = false;
@@ -414,26 +416,108 @@ function askKey() {
   );
 }
 
-async function setExpanded(next) {
-  if (expanded === next) return true;
-  expanded = next;
-  $('card').classList.toggle('expanded', expanded);
+async function collapseCard() {
+  const card = $('card');
+  const detail = $('detail');
+  const from = card.getBoundingClientRect();
+  // Resizing a right-docked shown window keeps its right edge fixed, while a
+  // floating window keeps its top-left. Compensate for that shift here so the
+  // final native resize is invisible when the CSS animation hands over.
+  const rightDockShown = document.body.classList.contains('docked')
+    && document.body.classList.contains('rail-right')
+    && !document.body.classList.contains('dock-hidden');
+  const to = {
+    left: rightDockShown ? window.innerWidth - CARD_SIZES.collapsed.w + 5 : 5,
+    top: 5,
+    width: CARD_SIZES.collapsed.w - 10,
+    height: CARD_SIZES.collapsed.h - 10,
+  };
+  const px = (n) => n + 'px';
+  const reduceMotion = window.matchMedia
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let cardAnim = null;
+  let detailAnim = null;
   try {
-    await invoke('resize_window', { expanded });
+    if (typeof card.animate === 'function' && !reduceMotion) {
+      card.classList.add('collapsing');
+      // Keep the expanded class while animating: the detail stays laid out,
+      // fades out, and is progressively clipped as the card shrinks.
+      cardAnim = card.animate([
+        { left: px(from.left), top: px(from.top), width: px(from.width), height: px(from.height) },
+        { left: px(to.left), top: px(to.top), width: px(to.width), height: px(to.height) },
+      ], {
+        duration: COLLAPSE_DURATION_MS,
+        easing: 'cubic-bezier(.22,.8,.24,1)',
+        fill: 'forwards',
+      });
+      if (detail && typeof detail.animate === 'function') {
+        detailAnim = detail.animate([
+          { opacity: 1, transform: 'translateY(0)' },
+          { opacity: 0, transform: 'translateY(-4px)' },
+        ], { duration: 120, easing: 'ease-out', fill: 'forwards' });
+      }
+      await cardAnim.finished.catch(() => {});
+      if (detailAnim) await detailAnim.finished.catch(() => {});
+    }
+    expanded = false;
+    card.classList.remove('expanded');
+    // The fill-forwards animation holds the compact box until the native
+    // window has actually shrunk; then the regular compact CSS takes over.
+    await invoke('resize_window', { expanded: false });
+    if (cardAnim) cardAnim.cancel();
+    if (detailAnim) detailAnim.cancel();
+    card.classList.remove('collapsing');
     return true;
   } catch (e) {
     console.error('切换展开状态失败', e);
-    if (expanded === next) {
-      expanded = !next;
-      $('card').classList.toggle('expanded', expanded);
-      try { await invoke('resize_window', { expanded }); } catch (_) {}
-    }
+    if (cardAnim) cardAnim.cancel();
+    if (detailAnim) detailAnim.cancel();
+    card.classList.remove('collapsing');
+    expanded = true;
+    card.classList.add('expanded');
+    try { await invoke('resize_window', { expanded: true }); } catch (_) {}
     return false;
   }
 }
 
+async function setExpanded(next) {
+  // A native dock-collapse request and a drag/menu request can arrive during
+  // the same shrink. All callers await one animation and one native resize.
+  if (collapsePromise) return next ? false : collapsePromise;
+  if (expandPromise) {
+    await expandPromise;
+    if (expanded === next) return true;
+    if (next) return false;
+  }
+  if (expanded === next) return true;
+  const card = $('card');
+  if (!next) {
+    const job = collapseCard();
+    collapsePromise = job;
+    try { return await job; } finally { if (collapsePromise === job) collapsePromise = null; }
+  }
+  expanded = true;
+  card.classList.add('expanded');
+  const job = (async () => {
+    try {
+      await invoke('resize_window', { expanded: true });
+      return true;
+    } catch (e) {
+      console.error('切换展开状态失败', e);
+      if (expanded) {
+        expanded = false;
+        card.classList.remove('expanded');
+        try { await invoke('resize_window', { expanded: false }); } catch (_) {}
+      }
+      return false;
+    }
+  })();
+  expandPromise = job;
+  try { return await job; } finally { if (expandPromise === job) expandPromise = null; }
+}
+
 async function toggleExpand() {
-  if (modalOpen || ctxOpen) return;
+  if (modalOpen || ctxOpen || collapsePromise || expandPromise) return;
   await setExpanded(!expanded);
 }
 
