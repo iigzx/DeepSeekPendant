@@ -1,30 +1,54 @@
+mod dock;
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
+use dock::{
+    dock_to, get_cursor_viewport, get_dock_state, set_ui_blocked, start_dragging, undock, DockShared,
+};
+
 const BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
 const USAGE_URL: &str = "https://platform.deepseek.com/usage";
+const LOG_MAX_BYTES: u64 = 256 * 1024;
+
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub api_key: String,
     pub refresh_minutes: u64,
+    // Legacy fields: logical pixels written by builds before the dock controller.
+    #[serde(default)]
     pub x: Option<f64>,
+    #[serde(default)]
     pub y: Option<f64>,
+    // Canonical floating position: physical pixels from the virtual desktop origin.
+    #[serde(default)]
+    pub float_x: Option<i32>,
+    #[serde(default)]
+    pub float_y: Option<i32>,
     pub opacity: f64,
     pub autostart: bool,
     #[serde(default)]
     pub edge_dock: Option<String>, // "left" | "right" | null
+    #[serde(default)]
+    pub dock_monitor: Option<String>,
+    #[serde(default)]
+    pub dock_y: Option<i32>,
 }
 
 impl Default for AppConfig {
@@ -34,9 +58,13 @@ impl Default for AppConfig {
             refresh_minutes: 5,
             x: None,
             y: None,
+            float_x: None,
+            float_y: None,
             opacity: 1.0,
             autostart: false,
             edge_dock: None,
+            dock_monitor: None,
+            dock_y: None,
         }
     }
 }
@@ -75,11 +103,11 @@ fn decode_key(stored: &str) -> String {
 
 /// Prefer a `config.json` beside the exe (true green-portable).
 /// Fall back to %APPDATA%\DeepSeekPendant\ when the exe folder is read-only.
-fn config_path() -> PathBuf {
+pub(crate) fn config_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join("config.json");
-            if std::fs::OpenOptions::new()
+            if OpenOptions::new()
                 .write(true)
                 .create(true)
                 .open(&candidate)
@@ -91,20 +119,31 @@ fn config_path() -> PathBuf {
     }
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("DeepSeekPendant");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     dir.join("config.json")
 }
 
-fn write_config(config: &AppConfig) -> Result<(), String> {
+fn write_config_inner(config: &AppConfig) -> Result<(), String> {
     let mut stored = config.clone();
     stored.api_key = encode_key(&config.api_key);
     let json = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
-    std::fs::write(config_path(), json).map_err(|e| e.to_string())
+    let path = config_path();
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json.as_bytes()).map_err(|e| format!("写入配置临时文件失败: {e}"))?;
+    match fs::rename(&tmp, &path) {
+        Ok(()) => Ok(()),
+        Err(rename_error) => {
+            // Some portable/antivirus setups do not permit replace-via-rename.
+            let direct = fs::write(&path, json.as_bytes());
+            let _ = fs::remove_file(&tmp);
+            direct.map_err(|e| format!("写入配置失败: {e} (rename: {rename_error})"))
+        }
+    }
 }
 
-fn read_config() -> AppConfig {
+fn read_config_inner() -> AppConfig {
     let path = config_path();
-    let raw = match std::fs::read_to_string(&path) {
+    let raw = match fs::read_to_string(&path) {
         Ok(s) => s,
         Err(_) => return AppConfig::default(),
     };
@@ -118,9 +157,62 @@ fn read_config() -> AppConfig {
             if cfg.refresh_minutes == 0 {
                 cfg.refresh_minutes = 5;
             }
+            if !matches!(cfg.edge_dock.as_deref(), Some("left") | Some("right")) {
+                cfg.edge_dock = None;
+                cfg.dock_monitor = None;
+                cfg.dock_y = None;
+            }
             cfg
         }
         Err(_) => AppConfig::default(),
+    }
+}
+
+pub(crate) fn read_config() -> AppConfig {
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    read_config_inner()
+}
+
+/// All configuration writers share this lock and update a freshly read file.
+pub(crate) fn update_config<F>(update: F) -> Result<AppConfig, String>
+where
+    F: FnOnce(&mut AppConfig) -> Result<(), String>,
+{
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = read_config_inner();
+    update(&mut cfg)?;
+    cfg.opacity = cfg.opacity.clamp(0.3, 1.0);
+    if cfg.refresh_minutes == 0 {
+        cfg.refresh_minutes = 5;
+    }
+    write_config_inner(&cfg)?;
+    Ok(cfg)
+}
+
+fn merge_ui_config(stored: &mut AppConfig, incoming: &AppConfig) {
+    // Geometry and dock state belong exclusively to DockController.
+    stored.api_key = incoming.api_key.clone();
+    stored.refresh_minutes = incoming.refresh_minutes.clamp(1, 1440);
+    stored.opacity = incoming.opacity.clamp(0.3, 1.0);
+    stored.autostart = incoming.autostart;
+}
+
+pub(crate) fn log_event(message: &str) {
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = config_path().with_file_name("pendant.log");
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > LOG_MAX_BYTES {
+            let old = path.with_extension("log.old");
+            let _ = fs::remove_file(&old);
+            let _ = fs::rename(&path, &old);
+        }
+    }
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "[{millis}] {message}");
     }
 }
 
@@ -156,154 +248,38 @@ fn load_config() -> AppConfig {
 
 #[tauri::command]
 fn save_config(config: AppConfig) -> Result<String, String> {
-    write_config(&config)?;
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut stored = read_config_inner();
+    merge_ui_config(&mut stored, &config);
+    write_config_inner(&stored)?;
     Ok(config_path().to_string_lossy().to_string())
 }
 
 #[tauri::command]
-fn start_dragging(app: AppHandle) -> Result<(), String> {
-    let win = app.get_webview_window("main").ok_or("main window missing")?;
-    win.start_dragging().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn save_window_position(app: AppHandle) -> Result<(), String> {
-    let win: WebviewWindow = app.get_webview_window("main").ok_or("main window missing")?;
-    let pos = win.inner_position().map_err(|e| e.to_string())?;
-    let scale = win.scale_factor().unwrap_or(1.0);
-    let mut cfg = read_config();
-    cfg.x = Some(pos.x as f64 / scale);
-    cfg.y = Some(pos.y as f64 / scale);
-    write_config(&cfg)
-}
-
-#[tauri::command]
-fn resize_window(app: AppHandle, expanded: bool) -> Result<(), String> {
+fn resize_window(
+    app: AppHandle,
+    dock: State<'_, DockShared>,
+    expanded: bool,
+) -> Result<(), String> {
     let win = app.get_webview_window("main").ok_or("main window missing")?;
     let (width, height) = if expanded { (224.0, 196.0) } else { (200.0, 74.0) };
     win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    dock::reanchor_after_resize(&app, dock.inner(), &win)
 }
 
 // Used by the in-app input dialog so its content is never clipped.
 #[tauri::command]
-fn set_window_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+fn set_window_size(
+    app: AppHandle,
+    dock: State<'_, DockShared>,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
     let win = app.get_webview_window("main").ok_or("main window missing")?;
     win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }))
-        .map_err(|e| e.to_string())
-}
-
-struct MoveState {
-    t: Instant,
-    x: i32,
-    y: i32,
-    pending: bool,
-}
-
-/// Whether the physical left mouse button is currently held down.
-#[cfg(windows)]
-fn left_button_down() -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    // VK_LBUTTON = 0x01; high bit set means pressed.
-    unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 }
-}
-
-#[cfg(not(windows))]
-fn left_button_down() -> bool {
-    false
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct EdgeInfo {
-    work_x: i32,
-    work_y: i32,
-    work_w: u32,
-    work_h: u32,
-    win_x: i32,
-    win_y: i32,
-    win_w: u32,
-    win_h: u32,
-}
-
-fn monitor_work_area(win: &WebviewWindow) -> (i32, i32, u32, u32) {
-    if let Some(m) = win
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| win.primary_monitor().ok().flatten())
-    {
-        let a = m.work_area();
-        (a.position.x, a.position.y, a.size.width, a.size.height)
-    } else {
-        (0, 0, 1920, 1080)
-    }
-}
-
-/// Global cursor position (physical px) plus the window rect and monitor edges.
-#[tauri::command]
-fn get_cursor_edge(app: AppHandle) -> Result<serde_json::Value, String> {
-    let win = app.get_webview_window("main").ok_or("main window missing")?;
-    let c = win.cursor_position().map_err(|e| e.to_string())?;
-    let pos = win.inner_position().map_err(|e| e.to_string())?;
-    let size = win.inner_size().map_err(|e| e.to_string())?;
-    let (work_x, _, work_w, _) = monitor_work_area(&win);
-    Ok(serde_json::json!({
-        "cx": c.x,
-        "cy": c.y,
-        "winX": pos.x,
-        "winY": pos.y,
-        "winW": size.width,
-        "winH": size.height,
-        "left": work_x,
-        "right": work_x + work_w as i32,
-    }))
-}
-
-#[tauri::command]
-fn get_edge_info(app: AppHandle) -> Result<EdgeInfo, String> {
-    let win = app.get_webview_window("main").ok_or("main window missing")?;
-    let pos = win.inner_position().map_err(|e| e.to_string())?;
-    let size = win.inner_size().map_err(|e| e.to_string())?;
-    let (work_x, work_y, work_w, work_h) = monitor_work_area(&win);
-    Ok(EdgeInfo {
-        work_x,
-        work_y,
-        work_w,
-        work_h,
-        win_x: pos.x,
-        win_y: pos.y,
-        win_w: size.width,
-        win_h: size.height,
-    })
-}
-
-/// Snap the window to a monitor edge. show=false hides it leaving a thin peek strip.
-#[tauri::command]
-fn dock_window(app: AppHandle, edge: String, show: bool) -> Result<(), String> {
-    let win = app.get_webview_window("main").ok_or("main window missing")?;
-    let (work_x, work_y, work_w, _work_h) = monitor_work_area(&win);
-    let size = win.inner_size().map_err(|e| e.to_string())?;
-    let cur_y = win.inner_position().map_err(|e| e.to_string())?.y;
-    let w = size.width as i32;
-    // Width of the strip left visible when hidden (≈14 logical px, scales with DPI).
-    let scale = win.scale_factor().unwrap_or(1.0);
-    let peek = (14.0 * scale).round() as i32;
-    let x = if edge == "left" {
-        if show { work_x + 6 } else { work_x - w + peek }
-    } else {
-        if show { work_x + work_w as i32 - w - 6 } else { work_x + work_w as i32 - peek }
-    };
-    // Clamp y inside the work area so a docked window can't drift off-screen vertically.
-    let y = cur_y.max(work_y + 2);
-    win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }))
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn move_window(app: AppHandle, x: f64, y: f64) -> Result<(), String> {
-    let win = app.get_webview_window("main").ok_or("main window missing")?;
-    win.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    dock::reanchor_after_resize(&app, dock.inner(), &win)
 }
 
 #[tauri::command]
@@ -339,7 +315,9 @@ fn exit_app(app: AppHandle) {
 }
 
 pub fn run() {
+    let dock_shared = DockShared::new();
     tauri::Builder::default()
+        .manage(dock_shared.clone())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -350,145 +328,23 @@ pub fn run() {
             load_config,
             save_config,
             start_dragging,
-            save_window_position,
             resize_window,
             set_window_size,
-            get_cursor_edge,
-            get_edge_info,
-            dock_window,
-            move_window,
+            get_dock_state,
+            get_cursor_viewport,
+            dock_to,
+            undock,
+            set_ui_blocked,
             open_usage_page,
             set_autostart,
             get_autostart,
             get_config_path,
             exit_app,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let cfg = read_config();
-
-            if let Some(win) = app.get_webview_window("main") {
-                // Treat a stored position clamped at the top-left corner as invalid.
-                let saved = match (cfg.x, cfg.y) {
-                    (Some(x), Some(y)) if x > 2.0 && y > 2.0 => Some((x, y)),
-                    _ => None,
-                };
-                if let Some((x, y)) = saved {
-                    let _ = win.set_position(tauri::Position::Logical(
-                        tauri::LogicalPosition { x, y },
-                    ));
-                } else {
-                    // First run or invalid position: park near the top-right of the current monitor.
-                    let monitor = win
-                        .current_monitor()
-                        .ok()
-                        .flatten()
-                        .or_else(|| win.primary_monitor().ok().flatten());
-                    if let Some(m) = monitor {
-                        let scale = m.scale_factor();
-                        let area = m.work_area();
-                        let right = area.position.x as f64 + area.size.width as f64;
-                        let x = (right - 210.0 * scale - 12.0 * scale) / scale;
-                        let y = (area.position.y as f64 + 12.0 * scale) / scale;
-                    let _ = win.set_position(tauri::Position::Logical(
-                        tauri::LogicalPosition { x, y },
-                    ));
-                    }
-                }
-                // Restore edge-docked (hidden) state on launch.
-                if let Some(ref edge) = cfg.edge_dock {
-                    let _ = dock_window(app.handle().clone(), edge.clone(), false);
-                }
-
-                // Native caption dragging swallows the webview's mouseup, so detect the end
-                // of a drag on the Rust side via WindowEvent::Moved + debounce.
-                let move_state = Arc::new(Mutex::new(MoveState {
-                    t: Instant::now(),
-                    x: 0,
-                    y: 0,
-                    pending: false,
-                }));
-                {
-                    let ms = move_state.clone();
-                    win.on_window_event(move |event| {
-                        if let tauri::WindowEvent::Moved(pos) = event {
-                            let mut s = ms.lock().unwrap();
-                            s.t = Instant::now();
-                            s.x = pos.x;
-                            s.y = pos.y;
-                            s.pending = true;
-                        }
-                    });
-                }
-                let ah = app.handle().clone();
-                let ms = move_state.clone();
-                std::thread::spawn(move || loop {
-                    std::thread::sleep(Duration::from_millis(150));
-                    let fire = {
-                        let s = ms.lock().unwrap();
-                        if s.pending && s.t.elapsed() >= Duration::from_millis(400) {
-                            Some((s.x, s.y))
-                        } else {
-                            None
-                        }
-                    };
-                    let (x, y) = match fire {
-                        Some(v) => v,
-                        None => continue,
-                    };
-                    // A pause mid-drag is not the end of a drag: wait until the button is released.
-                    if left_button_down() {
-                        continue;
-                    }
-                    {
-                        let mut s = ms.lock().unwrap();
-                        s.pending = false;
-                    }
-                    let _ = ah.emit("drag-end", ());
-                    let win = match ah.get_webview_window("main") {
-                        Some(w) => w,
-                        None => continue,
-                    };
-                    let (work_x, _work_y, work_w, _work_h) = monitor_work_area(&win);
-                    let size = match win.inner_size() {
-                        Ok(s) => s,
-                        Err(_) => continue,
-                    };
-                    let th = 80i32;
-                    let left_gap = x - work_x;
-                    let right_gap = (work_x + work_w as i32) - (x + size.width as i32);
-                    let edge = if left_gap <= th {
-                        Some("left")
-                    } else if right_gap <= th {
-                        Some("right")
-                    } else {
-                        None
-                    };
-                    let mut cfg = read_config();
-                    match edge {
-                        Some(e) => {
-                            if cfg.edge_dock.as_deref() != Some(e) {
-                                cfg.edge_dock = Some(e.to_string());
-                                cfg.x = None;
-                                cfg.y = None;
-                                let _ = write_config(&cfg);
-                                let _ = dock_window(ah.clone(), e.to_string(), false);
-                                let _ = ah.emit("edge-dock", e);
-                            }
-                        }
-                        None => {
-                            let scale = win.scale_factor().unwrap_or(1.0);
-                            let was_docked = cfg.edge_dock.is_some();
-                            cfg.edge_dock = None;
-                            cfg.x = Some(x as f64 / scale);
-                            cfg.y = Some(y as f64 / scale);
-                            let _ = write_config(&cfg);
-                            if was_docked {
-                                let _ = ah.emit("edge-undock", ());
-                            }
-                        }
-                    }
-                });
-            }
+            dock::initialize(app.handle(), &dock_shared);
+            dock::spawn_loop(app.handle().clone(), dock_shared.clone());
 
             if cfg.autostart {
                 let _ = app.autolaunch().enable();
@@ -504,6 +360,7 @@ pub fn run() {
                 .default_window_icon()
                 .cloned()
                 .expect("bundle icon missing");
+            let tray_dock = dock_shared.clone();
 
             let _tray = TrayIconBuilder::new()
                 .icon(icon)
@@ -523,7 +380,7 @@ pub fn run() {
                     "quit" => app.exit(0),
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
+                .on_tray_icon_event(move |tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
@@ -532,13 +389,7 @@ pub fn run() {
                     {
                         let app = tray.app_handle();
                         if let Some(win) = app.get_webview_window("main") {
-                            let visible = win.is_visible().unwrap_or(false);
-                            if visible {
-                                let _ = win.hide();
-                            } else {
-                                let _ = win.show();
-                                let _ = win.set_focus();
-                            }
+                            dock::handle_tray_click(app, &tray_dock, &win);
                         }
                     }
                 })
@@ -548,4 +399,68 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running DeepSeekPendant");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_loads_with_canonical_defaults() {
+        let old = r#"{
+            "apiKey": "",
+            "refreshMinutes": 3,
+            "x": null,
+            "y": null,
+            "opacity": 1.0,
+            "autostart": false,
+            "edgeDock": "right"
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(cfg.edge_dock.as_deref(), Some("right"));
+        assert_eq!(cfg.refresh_minutes, 3);
+        assert_eq!(cfg.float_x, None);
+        assert_eq!(cfg.dock_monitor, None);
+        assert_eq!(cfg.dock_y, None);
+    }
+
+    #[test]
+    fn ui_save_cannot_overwrite_dock_geometry() {
+        let mut stored = AppConfig {
+            api_key: "old".to_string(),
+            refresh_minutes: 3,
+            x: None,
+            y: None,
+            float_x: None,
+            float_y: None,
+            opacity: 1.0,
+            autostart: false,
+            edge_dock: Some("right".to_string()),
+            dock_monitor: Some("monitor-A".to_string()),
+            dock_y: Some(321),
+        };
+        let incoming = AppConfig {
+            api_key: "new-key".to_string(),
+            refresh_minutes: 0,
+            x: Some(10.0),
+            y: Some(20.0),
+            float_x: Some(999),
+            float_y: Some(888),
+            opacity: 0.5,
+            autostart: true,
+            edge_dock: Some("left".to_string()),
+            dock_monitor: Some("stale".to_string()),
+            dock_y: Some(1),
+        };
+        merge_ui_config(&mut stored, &incoming);
+        assert_eq!(stored.api_key, "new-key");
+        assert_eq!(stored.refresh_minutes, 1);
+        assert_eq!(stored.opacity, 0.5);
+        assert!(stored.autostart);
+        assert_eq!(stored.edge_dock.as_deref(), Some("right"));
+        assert_eq!(stored.dock_monitor.as_deref(), Some("monitor-A"));
+        assert_eq!(stored.dock_y, Some(321));
+        assert_eq!(stored.float_x, None);
+        assert_eq!(stored.x, None);
+    }
 }

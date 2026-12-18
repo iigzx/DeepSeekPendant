@@ -32,6 +32,14 @@
     display: flex; flex-direction: column;
     padding: 0 11px;
   }
+  body.docked .card { border-color: rgba(77, 107, 254, .32); }
+  /* When a menu/dialog grows the native window, keep the card at its normal
+     visual size in the top-left corner instead of stretching its glass panel. */
+  body.aux-open .card {
+    right: auto; bottom: auto; width: 190px; height: 64px;
+  }
+  body.aux-open .card.expanded { width: 214px; height: 186px; }
+
   .head {
     height: 21px; min-height: 21px;
     display: flex; align-items: center; gap: 7px;
@@ -84,8 +92,33 @@
   button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
   button.primary:hover { filter: brightness(1.1); }
 
+  /* The 16 DIP peek strip. It is the only part of the window on-screen while
+     hidden, and the glowing pill makes the rail visible on dark wallpapers. */
+  .dock-rail {
+    position: absolute; top: 0; bottom: 0; width: 16px;
+    display: none; z-index: 30; pointer-events: none;
+  }
+  body.dock-hidden.rail-right .dock-rail {
+    display: block; left: 0;
+    border-radius: 0 8px 8px 0;
+    background: linear-gradient(90deg, rgba(77,107,254,.48), rgba(77,107,254,.10) 70%, rgba(77,107,254,0));
+  }
+  body.dock-hidden.rail-left .dock-rail {
+    display: block; right: 0;
+    border-radius: 8px 0 0 8px;
+    background: linear-gradient(270deg, rgba(77,107,254,.48), rgba(77,107,254,.10) 70%, rgba(77,107,254,0));
+  }
+  .dock-rail::before {
+    content: ""; position: absolute; top: 50%; width: 4px; height: 34px;
+    margin-top: -17px; border-radius: 4px;
+    background: #91a6ff;
+    box-shadow: 0 0 10px rgba(112,137,255,.95), 0 0 3px rgba(255,255,255,.7);
+  }
+  body.rail-right .dock-rail::before { left: 3px; }
+  body.rail-left .dock-rail::before { right: 3px; }
+
   .modal {
-    position: absolute; inset: 0; display: none;
+    position: absolute; inset: 0; display: none; z-index: 50;
     align-items: center; justify-content: center;
     background: rgba(8, 10, 15, .78); border-radius: 13px; backdrop-filter: blur(6px);
   }
@@ -103,8 +136,8 @@
   .mbtns { display: flex; gap: 6px; margin-top: 7px; }
 
   .ctx {
-    position: absolute; z-index: 20; display: none;
-    min-width: 128px; padding: 4px;
+    position: absolute; z-index: 40; display: none;
+    min-width: 132px; padding: 4px;
     background: rgba(20, 24, 33, .97);
     border: 1px solid var(--line); border-radius: 9px;
     box-shadow: 0 10px 28px rgba(0,0,0,.55);
@@ -119,6 +152,8 @@
 </style>
 </head>
 <body>
+  <div class="dock-rail" id="dockRail" aria-hidden="true"></div>
+
   <div class="card" id="card">
     <div class="head" id="head">
       <span class="dot"></span><span class="brand">DeepSeek</span><span class="grip">⋮⋮</span>
@@ -174,16 +209,32 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
+const CARD_SIZES = {
+  collapsed: { w: 200, h: 74 },
+  expanded: { w: 224, h: 196 },
+};
+const MODAL_SIZE = { w: 300, h: 150 };
+// Wide enough for the full context menu even when opened near the bottom of
+// an expanded card. Rust re-anchors the grown window inside the work area.
+const CTX_WINDOW_SIZE = { w: 300, h: 420 };
+
 let cfg = null;
 let balance = null;
 let lastAt = 0;
 let lastErr = '';
 let timer = null;
-let modalResolve = null;
-let edgeDock = null;      // 'left' | 'right' | null — which edge we're snapped to
-let edgeShown = true;     // whether a docked window is currently slid out
-let edgeHideTimer = null; // auto-hide after mouse leaves a docked window
-let dragging = false;
+let expanded = false;
+let modalOpen = false;
+let modalState = null; // { onOk }
+let ctxOpen = false;
+let swallowNextClick = false;
+let suppressCtxUntil = 0;
+
+// UI-only coordination: the native DockController positions/hides the window.
+// No JS interval or timeout participates in docking, hover, hiding or animation.
+let uiLockWanted = false;
+let uiLockSent = false;
+let uiLockBusy = false;
 
 function fmt(s) {
   const n = Number(s);
@@ -196,6 +247,7 @@ function clampInt(v, lo, hi, fallback) {
   const n = parseInt(v, 10);
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 }
+function cardSize() { return expanded ? CARD_SIZES.expanded : CARD_SIZES.collapsed; }
 
 function pickBalance() {
   const list = (balance && balance.balance_infos) || [];
@@ -213,6 +265,7 @@ function freshText() {
 }
 
 function render() {
+  if (!cfg) return;
   const b = pickBalance();
   $('amount').textContent = b ? symbol(b.currency) + ' ' + fmt(b.total_balance) : '¥ —';
   $('total').textContent = b ? symbol(b.currency) + ' ' + fmt(b.total_balance) : '—';
@@ -226,104 +279,126 @@ function render() {
 }
 
 async function persist() {
-  await invoke('save_config', { config: cfg });
+  try {
+    await invoke('save_config', { config: cfg });
+    return true;
+  } catch (e) {
+    console.error('保存配置失败', e);
+    return false;
+  }
 }
 
 async function refresh() {
-  if (!cfg || !cfg.apiKey) { askKey(); return; }
+  if (!cfg) return;
+  if (!cfg.apiKey) { askKey(); return; }
   $('fresh').textContent = '刷新中…';
   try {
     const r = await invoke('get_balance', { apiKey: cfg.apiKey });
     balance = r; lastAt = Date.now(); lastErr = '';
     render();
   } catch (e) {
-    lastErr = String(e || e.message || '未知错误');
+    lastErr = String((e && e.message) || e || '未知错误');
     render();
   }
 }
 
 function applyTimer() {
   if (timer) clearInterval(timer);
+  timer = null;
+  if (!cfg) return;
   timer = setInterval(refresh, cfg.refreshMinutes * 60 * 1000);
 }
 
-function setSize(w, h) {
-  invoke('set_window_size', { width: w, height: h }).catch(() => {});
-}
-function cardSize() {
-  return $('card').classList.contains('expanded')
-    ? { w: 224, h: 196 }
-    : { w: 200, h: 74 };
+async function resizeWindow(w, h) {
+  try {
+    await invoke('set_window_size', { width: w, height: h });
+    return true;
+  } catch (e) {
+    console.error('调整窗口尺寸失败', e);
+    return false;
+  }
 }
 
-// --- Edge snapping (Huorong-style auto-hide) ---
-function clearEdgeHideTimer() {
-  if (edgeHideTimer) { clearTimeout(edgeHideTimer); edgeHideTimer = null; }
+// Serialize set_ui_blocked requests so a quick modal/menu open-close sequence
+// cannot leave the native controller believing a dialog is still open.
+async function flushUiLock() {
+  if (uiLockBusy) return;
+  uiLockBusy = true;
+  try {
+    while (uiLockWanted !== uiLockSent) {
+      const next = uiLockWanted;
+      await invoke('set_ui_blocked', { blocked: next });
+      uiLockSent = next;
+    }
+  } catch (e) {
+    console.warn('更新贴边防隐藏锁失败', e);
+    uiLockSent = uiLockWanted;
+  } finally {
+    uiLockBusy = false;
+    if (uiLockWanted !== uiLockSent) flushUiLock();
+  }
 }
-function slideOut() {
-  if (!edgeDock) return;
-  clearEdgeHideTimer();
-  edgeShown = true;
-  invoke('dock_window', { edge: edgeDock, show: true }).catch(() => {});
+function updateUiLock() {
+  uiLockWanted = modalOpen || ctxOpen;
+  flushUiLock();
 }
-function slideIn() {
-  if (!edgeDock) return;
-  edgeShown = false;
-  invoke('dock_window', { edge: edgeDock, show: false }).catch(() => {});
+
+function applyDockState(s) {
+  if (!s) return;
+  const docked = (s.phase === 'dockedHidden' || s.phase === 'dockedShown')
+    && (s.edge === 'left' || s.edge === 'right');
+  const body = document.body;
+  body.classList.toggle('docked', docked);
+  body.classList.toggle('dock-hidden', docked && s.phase === 'dockedHidden');
+  body.classList.toggle('rail-left', docked && s.edge === 'left');
+  body.classList.toggle('rail-right', docked && s.edge === 'right');
+  if (s.lastError) console.warn('dock:', s.lastError);
 }
-function cursorState(info) {
-  const edgeNear = edgeDock === 'left'
-    ? Math.abs(info.cx - info.left) <= 60
-    : Math.abs(info.cx - info.right) <= 60;
-  const inWin = info.cx >= info.winX && info.cx <= info.winX + info.winW
-             && info.cy >= info.winY && info.cy <= info.winY + info.winH;
-  return { edgeNear, inWin };
-}
-function scheduleSlideIn(delay) {
-  // Idempotent: must NOT reset an already-pending timer, otherwise the fast poll
-  // (every 180ms) would keep clearing it and it would never fire.
-  if (!edgeDock || edgeHideTimer) return;
-  edgeHideTimer = setTimeout(() => {
-    edgeHideTimer = null;
-    if (dragging || !edgeShown) return;
-    invoke('get_cursor_edge').then((info) => {
-      const st = cursorState(info);
-      // Stay open while the pointer hugs the edge or sits on the widget itself.
-      if (!(st.edgeNear || st.inWin)) slideIn();
-    }).catch(() => slideIn());
-  }, delay);
-}
-// Undock: remember normal position and go back to a floating window.
-async function undock() {
-  edgeDock = null;
-  edgeShown = true;
-  clearEdgeHideTimer();
-  cfg.edgeDock = null;
-  await persist();
-}
+
+// ---- Modal dialogs -------------------------------------------------------
 
 function ask(title, hint, value, placeholder, onOk, canCancel) {
+  if (modalOpen) return;
+  modalOpen = true;
+  modalState = { onOk };
   $('mtitle').textContent = title;
   $('mhint').innerHTML = hint || '';
   const input = $('minput');
   input.value = value || '';
   input.placeholder = placeholder || '';
-  input.type = (title.indexOf('Key') >= 0) ? 'password' : 'text';
-  $('modal').classList.add('show');
+  input.type = title.indexOf('Key') >= 0 ? 'password' : 'text';
   $('mcancel').style.display = canCancel === false ? 'none' : '';
-  // Grow the window so the dialog content is never clipped.
-  setSize(300, 150);
-  input.focus();
-  modalResolve = (ok) => {
-    $('modal').classList.remove('show');
-    const s = cardSize();
-    setSize(s.w, s.h);
-    if (ok) onOk(input.value.trim());
-    modalResolve = null;
-  };
+  document.body.classList.add('aux-open');
+  updateUiLock();
+  (async () => {
+    await resizeWindow(MODAL_SIZE.w, MODAL_SIZE.h);
+    if (!modalOpen) return;
+    $('modal').classList.add('show');
+    input.focus();
+    input.select();
+  })();
+}
+
+function resolveModal(ok) {
+  if (!modalOpen || !modalState) return;
+  const state = modalState;
+  const value = $('minput').value.trim();
+  modalState = null;
+  modalOpen = false;
+  $('modal').classList.remove('show');
+  updateUiLock();
+  (async () => {
+    const size = cardSize();
+    await resizeWindow(size.w, size.h);
+    if (!modalOpen && !ctxOpen) document.body.classList.remove('aux-open');
+    if (ok && state.onOk) {
+      try { await state.onOk(value); } catch (e) { console.error(e); }
+    }
+  })();
 }
 
 function askKey() {
+  if (!cfg || modalOpen) return;
   ask(
     '设置 API Key',
     '在 platform.deepseek.com → API keys 创建。<br>密钥只保存在本机配置文件，不会上传。',
@@ -332,68 +407,166 @@ function askKey() {
     async (v) => {
       if (!v) return;
       cfg.apiKey = v;
-      await persist();
-      refresh();
+      if (await persist()) refresh();
     },
     !!cfg && !!cfg.apiKey
   );
 }
 
 async function toggleExpand() {
-  const card = $('card');
-  const expanded = card.classList.toggle('expanded');
-  await invoke('resize_window', { expanded });
+  if (modalOpen || ctxOpen) return;
+  const next = !expanded;
+  expanded = next;
+  $('card').classList.toggle('expanded', expanded);
+  try {
+    await invoke('resize_window', { expanded });
+  } catch (e) {
+    console.error('切换展开状态失败', e);
+    expanded = !next;
+    $('card').classList.toggle('expanded', expanded);
+    try { await invoke('resize_window', { expanded }); } catch (_) {}
+  }
 }
 
-async function openUsage() { await invoke('open_usage_page'); }
+async function openUsage() {
+  try { await invoke('open_usage_page'); } catch (e) { console.warn(e); }
+}
 
-function showCtx(x, y) {
+// ---- Context menu --------------------------------------------------------
+
+async function showCtx(fallbackX, fallbackY) {
+  if (!cfg || modalOpen || ctxOpen) return;
+  ctxOpen = true;
+  updateUiLock();
+  document.body.classList.add('aux-open');
+  let x = fallbackX;
+  let y = fallbackY;
+  await resizeWindow(CTX_WINDOW_SIZE.w, CTX_WINDOW_SIZE.h);
+  if (!ctxOpen) return;
+  try {
+    // The right-docked window shifts left while growing; read the real cursor
+    // in the new viewport instead of reusing stale client coordinates.
+    const p = await invoke('get_cursor_viewport');
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) { x = p.x; y = p.y; }
+  } catch (e) { console.warn('读取光标位置失败', e); }
+  if (!ctxOpen) return;
   const ctx = $('ctx');
-  ctx.style.left = Math.max(2, Math.min(x, window.innerWidth - 136)) + 'px';
-  ctx.style.top = Math.max(2, Math.min(y, window.innerHeight - 210)) + 'px';
+  ctx.style.visibility = 'hidden';
   ctx.classList.add('show');
+  const cw = ctx.offsetWidth || 140;
+  const ch = ctx.offsetHeight || 300;
+  ctx.style.left = Math.round(Math.max(4, Math.min(x, window.innerWidth - cw - 4))) + 'px';
+  ctx.style.top = Math.round(Math.max(4, Math.min(y, window.innerHeight - ch - 4))) + 'px';
+  ctx.style.visibility = 'visible';
 }
-function hideCtx() { $('ctx').classList.remove('show'); }
+
+async function hideCtx() {
+  if (!ctxOpen) return;
+  ctxOpen = false;
+  const ctx = $('ctx');
+  ctx.classList.remove('show');
+  ctx.style.visibility = '';
+  updateUiLock();
+  const size = cardSize();
+  await resizeWindow(size.w, size.h);
+  if (!ctxOpen && !modalOpen) document.body.classList.remove('aux-open');
+}
+
+async function handleCommand(cmd) {
+  if (!cfg) return;
+  if (cmd === 'refresh') { refresh(); }
+  else if (cmd === 'open') { openUsage(); }
+  else if (cmd === 'interval') {
+    ask('刷新间隔', '输入 1–1440 之间的分钟数。默认 5 分钟。', String(cfg.refreshMinutes), '5', async (v) => {
+      const old = cfg.refreshMinutes;
+      const next = clampInt(v, 1, 1440, old);
+      cfg.refreshMinutes = next;
+      if (await persist()) { applyTimer(); render(); }
+      else { cfg.refreshMinutes = old; render(); }
+    });
+  } else if (cmd === 'key') { askKey(); }
+  else if (cmd === 'clear') {
+    const oldKey = cfg.apiKey;
+    cfg.apiKey = ''; balance = null; lastAt = 0; lastErr = '';
+    render();
+    if (await persist()) askKey();
+    else { cfg.apiKey = oldKey; render(); }
+  } else if (cmd === 'autostart') {
+    const next = !cfg.autostart;
+    try {
+      await invoke('set_autostart', { enabled: next });
+      cfg.autostart = next;
+      await persist();
+    } catch (e) { console.warn('切换开机自启失败', e); }
+  } else if (cmd === 'opacity') {
+    ask('透明度', '输入 30–100。100 为完全不透明。', String(Math.round(cfg.opacity * 100)), '100', async (v) => {
+      const old = cfg.opacity;
+      cfg.opacity = clampInt(v, 30, 100, 100) / 100;
+      document.body.style.opacity = String(cfg.opacity);
+      if (!(await persist())) {
+        cfg.opacity = old;
+        document.body.style.opacity = String(old);
+      }
+    });
+  } else if (cmd === 'dock-left' || cmd === 'dock-right') {
+    try {
+      await invoke('dock_to', { edge: cmd === 'dock-left' ? 'left' : 'right' });
+    } catch (e) { console.warn('贴边失败', e); }
+  } else if (cmd === 'undock') {
+    try { await invoke('undock'); } catch (e) { console.warn('取消贴边失败', e); }
+  } else if (cmd === 'quit') {
+    try { await invoke('exit_app'); } catch (_) {}
+  }
+}
+
+// A press outside the menu dismisses it and swallows the following click, so
+// "clicking away" never accidentally expands the card or refreshes it.
+window.addEventListener('pointerdown', (e) => {
+  if (!ctxOpen) return;
+  const inside = e.target instanceof Element && e.target.closest('#ctx');
+  if (inside) return;
+  swallowNextClick = true;
+  if (e.button === 2) suppressCtxUntil = performance.now() + 350;
+  hideCtx();
+}, true);
+window.addEventListener('pointerup', () => {
+  setTimeout(() => { swallowNextClick = false; }, 0);
+}, true);
+window.addEventListener('click', (e) => {
+  if (!swallowNextClick) return;
+  swallowNextClick = false;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
+window.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (performance.now() < suppressCtxUntil || modalOpen || ctxOpen || !cfg) return;
+  showCtx(e.clientX, e.clientY);
+});
+
+$('ctx').addEventListener('click', async (e) => {
+  const el = e.target instanceof Element ? e.target.closest('[data-cmd]') : null;
+  if (!el) return;
+  e.stopPropagation();
+  const cmd = el.dataset.cmd;
+  await hideCtx();
+  await handleCommand(cmd);
+});
+
+// ---- Card interactions ---------------------------------------------------
 
 $('main').addEventListener('click', toggleExpand);
 
-// Restore JS-based dragging (native drag region lacked the ACL permission).
+// Native window drag, coordinated by the Rust controller (snap, hover and
+// auto-hide are driven there; the webview no longer polls the pointer).
 $('head').addEventListener('mousedown', (e) => {
-  if (e.button === 0) { dragging = true; invoke('start_dragging').catch(() => {}); }
+  if (e.button !== 0 || modalOpen || ctxOpen) return;
+  invoke('start_dragging').catch((err) => console.warn('拖动失败', err));
 });
-
-window.addEventListener('mouseup', async () => {
-  dragging = false;
-  if ($('modal').classList.contains('show')) return;
-  if (edgeDock) return; // docked: the Rust side owns the window position
-  try {
-    await invoke('save_window_position');
-    cfg = await invoke('load_config');
-  } catch (_) {}
-});
-
-// Hover behaviour: poll the real cursor position (physical px) so a slid-in window
-// can still be re-opened when the pointer approaches the screen edge.
-function edgePoll() {
-  if (!edgeDock || dragging || $('modal').classList.contains('show')) return;
-  invoke('get_cursor_edge').then((info) => {
-    const st = cursorState(info);
-    if (!edgeShown) {
-      // Hidden: slide out once the pointer reaches the docked edge.
-      if (st.edgeNear) { clearEdgeHideTimer(); slideOut(); }
-    } else if (st.edgeNear || st.inWin) {
-      // Pointer is on/near the widget → cancel any pending auto-hide.
-      clearEdgeHideTimer();
-    } else {
-      // Pointer moved away → schedule a one-shot auto-hide.
-      scheduleSlideIn(700);
-    }
-  }).catch(() => {});
-}
-setInterval(edgePoll, 180);
 
 document.querySelectorAll('[data-act]').forEach((btn) => {
-  btn.addEventListener('click', async (e) => {
+  btn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (btn.dataset.act === 'refresh') refresh();
     if (btn.dataset.act === 'open') openUsage();
@@ -401,66 +574,22 @@ document.querySelectorAll('[data-act]').forEach((btn) => {
 });
 
 $('minutes').addEventListener('change', async () => {
-  cfg.refreshMinutes = clampInt($('minutes').value, 1, 1440, cfg.refreshMinutes);
-  $('minutes').value = cfg.refreshMinutes;
-  await persist();
-  applyTimer();
+  if (!cfg) return;
+  const old = cfg.refreshMinutes;
+  const next = clampInt($('minutes').value, 1, 1440, old);
+  cfg.refreshMinutes = next;
+  if (next !== old) {
+    if (await persist()) applyTimer();
+    else cfg.refreshMinutes = old;
+  }
   render();
 });
 
-$('mok').addEventListener('click', () => modalResolve && modalResolve(true));
-$('mcancel').addEventListener('click', () => modalResolve && modalResolve(false));
+$('mok').addEventListener('click', () => resolveModal(true));
+$('mcancel').addEventListener('click', () => resolveModal(false));
 $('minput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); modalResolve && modalResolve(true); }
-  if (e.key === 'Escape') { e.preventDefault(); modalResolve && modalResolve(false); }
-});
-
-window.addEventListener('contextmenu', (e) => { e.preventDefault(); showCtx(e.clientX, e.clientY); });
-document.addEventListener('click', hideCtx);
-
-$('ctx').addEventListener('click', async (e) => {
-  const el = e.target.closest('[data-cmd]');
-  if (!el) return;
-  e.stopPropagation();
-  hideCtx();
-  const cmd = el.dataset.cmd;
-  if (cmd === 'refresh') refresh();
-  else if (cmd === 'open') openUsage();
-  else if (cmd === 'interval') {
-    ask('刷新间隔', '输入 1–1440 之间的分钟数。默认 5 分钟。', String(cfg.refreshMinutes), '5', async (v) => {
-      cfg.refreshMinutes = clampInt(v, 1, 1440, 5);
-      await persist(); applyTimer(); render();
-    });
-  } else if (cmd === 'key') askKey();
-  else if (cmd === 'clear') {
-    cfg.apiKey = ''; balance = null; lastAt = 0; lastErr = '';
-    await persist(); render(); askKey();
-  } else if (cmd === 'autostart') {
-    cfg.autostart = !cfg.autostart;
-    await invoke('set_autostart', { enabled: cfg.autostart });
-    await persist();
-  } else if (cmd === 'opacity') {
-    ask('透明度', '输入 30–100。100 为完全不透明。', String(Math.round(cfg.opacity * 100)), '100', async (v) => {
-      cfg.opacity = clampInt(v, 30, 100, 100) / 100;
-      document.body.style.opacity = String(cfg.opacity);
-      await persist();
-    });
-  } else if (cmd === 'dock-left' || cmd === 'dock-right') {
-    edgeDock = cmd === 'dock-left' ? 'left' : 'right';
-    edgeShown = true;
-    cfg.edgeDock = edgeDock;
-    await persist();
-    await invoke('dock_window', { edge: edgeDock, show: true });
-    scheduleSlideIn(1600);
-  } else if (cmd === 'undock') {
-    await undock();
-    const info = await invoke('get_edge_info');
-    const s = window.devicePixelRatio || 1;
-    const x = (info.work_x + info.work_w / 2 - 100) / s;
-    const y = 80 / s;
-    await invoke('move_window', { x, y });
-    cfg.x = x; cfg.y = y; await persist();
-  } else if (cmd === 'quit') await invoke('exit_app');
+  if (e.key === 'Enter') { e.preventDefault(); resolveModal(true); }
+  if (e.key === 'Escape') { e.preventDefault(); resolveModal(false); }
 });
 
 setInterval(() => { if (lastAt && !lastErr) $('fresh').textContent = freshText(); }, 10000);
@@ -468,32 +597,14 @@ setInterval(() => { if (lastAt && !lastErr) $('fresh').textContent = freshText()
 listen('tray-refresh', () => refresh());
 listen('tray-open', () => openUsage());
 listen('tray-toggle', () => toggleExpand());
-
-// Edge snapping is decided on the Rust side (native dragging has no webview mouseup).
-listen('drag-end', () => { dragging = false; });
-listen('edge-dock', (ev) => {
-  edgeDock = ev.payload;
-  edgeShown = false;
-  clearEdgeHideTimer();
-});
-listen('edge-undock', () => {
-  edgeDock = null;
-  edgeShown = true;
-  clearEdgeHideTimer();
-});
+listen('dock-state', (ev) => applyDockState(ev.payload));
 
 (async function init() {
   try {
     cfg = await invoke('load_config');
     document.body.style.opacity = String(cfg.opacity);
     try { cfg.autostart = await invoke('get_autostart'); } catch (_) {}
-    // Restore edge-dock state (Rust already positioned the hidden window on launch).
-    if (cfg.edgeDock === 'left' || cfg.edgeDock === 'right') {
-      edgeDock = cfg.edgeDock;
-      edgeShown = true; // will slide in on hover; briefly show so user can find it
-      await invoke('dock_window', { edge: edgeDock, show: true });
-      scheduleSlideIn(2200);
-    }
+    try { applyDockState(await invoke('get_dock_state')); } catch (e) { console.warn(e); }
     const path = await invoke('get_config_path');
     console.log('config:', path);
     render();
