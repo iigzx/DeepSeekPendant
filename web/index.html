@@ -120,8 +120,8 @@
 </head>
 <body>
   <div class="card" id="card">
-    <div class="head" id="head" data-tauri-drag-region>
-      <span class="dot" data-tauri-drag-region></span><span class="brand" data-tauri-drag-region>DeepSeek</span><span class="grip" data-tauri-drag-region>⋮⋮</span>
+    <div class="head" id="head">
+      <span class="dot"></span><span class="brand">DeepSeek</span><span class="grip">⋮⋮</span>
     </div>
     <div class="main" id="main">
       <div class="amount" id="amount">¥ —</div>
@@ -162,6 +162,9 @@
     <hr />
     <div data-cmd="autostart">开机自启</div>
     <div data-cmd="opacity">透明度…</div>
+    <div data-cmd="dock-left">贴左边缘</div>
+    <div data-cmd="dock-right">贴右边缘</div>
+    <div data-cmd="undock">取消贴边</div>
     <hr />
     <div data-cmd="quit">退出</div>
   </div>
@@ -177,6 +180,10 @@ let lastAt = 0;
 let lastErr = '';
 let timer = null;
 let modalResolve = null;
+let edgeDock = null;      // 'left' | 'right' | null — which edge we're snapped to
+let edgeShown = true;     // whether a docked window is currently slid out
+let edgeHideTimer = null; // auto-hide after mouse leaves a docked window
+let dragging = false;
 
 function fmt(s) {
   const n = Number(s);
@@ -249,6 +256,46 @@ function cardSize() {
     : { w: 200, h: 74 };
 }
 
+// --- Edge snapping (Huorong-style auto-hide) ---
+function clearEdgeHideTimer() {
+  if (edgeHideTimer) { clearTimeout(edgeHideTimer); edgeHideTimer = null; }
+}
+function slideOut() {
+  if (!edgeDock) return;
+  clearEdgeHideTimer();
+  edgeShown = true;
+  invoke('dock_window', { edge: edgeDock, show: true }).catch(() => {});
+}
+function slideIn() {
+  if (!edgeDock) return;
+  edgeShown = false;
+  invoke('dock_window', { edge: edgeDock, show: false }).catch(() => {});
+}
+function scheduleSlideIn(delay) {
+  if (!edgeDock) return;
+  clearEdgeHideTimer();
+  edgeHideTimer = setTimeout(() => {
+    if (!dragging && edgeShown) {
+      // Only hide if the cursor is not near the docked edge.
+      invoke('get_cursor_edge').then(([cx, left, right]) => {
+        const near = edgeDock === 'left'
+          ? Math.abs(cx - left) <= 60
+          : Math.abs(cx - right) <= 60;
+        if (!near) slideIn();
+        else scheduleSlideIn(600);
+      }).catch(() => slideIn());
+    }
+  }, delay);
+}
+// Undock: remember normal position and go back to a floating window.
+async function undock() {
+  edgeDock = null;
+  edgeShown = true;
+  clearEdgeHideTimer();
+  cfg.edgeDock = null;
+  await persist();
+}
+
 function ask(title, hint, value, placeholder, onOk, canCancel) {
   $('mtitle').textContent = title;
   $('mhint').innerHTML = hint || '';
@@ -303,15 +350,53 @@ function showCtx(x, y) {
 function hideCtx() { $('ctx').classList.remove('show'); }
 
 $('main').addEventListener('click', toggleExpand);
-// Dragging is handled natively via data-tauri-drag-region on the header.
+
+// Restore JS-based dragging (native drag region lacked the ACL permission).
+$('head').addEventListener('mousedown', (e) => {
+  if (e.button === 0) { dragging = true; invoke('start_dragging').catch(() => {}); }
+});
+
 window.addEventListener('mouseup', async () => {
+  const wasDragging = dragging;
+  dragging = false;
   // Do not persist position while the dialog is open (its clicks would pin us to a corner).
   if ($('modal').classList.contains('show')) return;
   try {
+    if (wasDragging) {
+      // On drag end, check whether we landed near a screen edge → snap & auto-hide.
+      const info = await invoke('get_edge_info');
+      const threshold = 90; // physical px
+      const nearLeft = info.win_x - info.work_x <= threshold;
+      const nearRight = (info.work_x + info.work_w) - (info.win_x + info.win_w) <= threshold;
+      if (nearLeft || nearRight) {
+        edgeDock = nearRight ? 'right' : 'left';
+        edgeShown = true;
+        cfg.edgeDock = edgeDock;
+        await persist();
+        await invoke('dock_window', { edge: edgeDock, show: true });
+        scheduleSlideIn(1400);
+        return;
+      }
+      // Dragged away from any edge → un-dock if we were docked.
+      if (edgeDock) await undock();
+    }
     await invoke('save_window_position');
     cfg = await invoke('load_config');
   } catch (_) {}
 });
+
+// Hover behaviour: poll the real cursor position (physical px) so a slid-in window
+// can still be re-opened when the pointer approaches the screen edge.
+function edgePoll() {
+  if (!edgeDock || dragging || $('modal').classList.contains('show')) return;
+  invoke('get_cursor_edge').then(([cx, left, right]) => {
+    const near = edgeDock === 'left'
+      ? Math.abs(cx - left) <= 60
+      : Math.abs(cx - right) <= 60;
+    if (near && !edgeShown) slideOut();
+  }).catch(() => {});
+}
+setInterval(edgePoll, 180);
 
 document.querySelectorAll('[data-act]').forEach((btn) => {
   btn.addEventListener('click', async (e) => {
@@ -366,6 +451,20 @@ $('ctx').addEventListener('click', async (e) => {
       document.body.style.opacity = String(cfg.opacity);
       await persist();
     });
+  } else if (cmd === 'dock-left' || cmd === 'dock-right') {
+    edgeDock = cmd === 'dock-left' ? 'left' : 'right';
+    edgeShown = true;
+    cfg.edgeDock = edgeDock;
+    await persist();
+    await invoke('dock_window', { edge: edgeDock, show: true });
+    scheduleSlideIn(1600);
+  } else if (cmd === 'undock') {
+    await undock();
+    const info = await invoke('get_edge_info');
+    const x = (info.work_w / 2 - 100) / (window.devicePixelRatio || 1);
+    const y = 80 / (window.devicePixelRatio || 1);
+    await invoke('move_window', { x, y });
+    cfg.x = x; cfg.y = y; await persist();
   } else if (cmd === 'quit') await invoke('exit_app');
 });
 
@@ -380,6 +479,13 @@ listen('tray-toggle', () => toggleExpand());
     cfg = await invoke('load_config');
     document.body.style.opacity = String(cfg.opacity);
     try { cfg.autostart = await invoke('get_autostart'); } catch (_) {}
+    // Restore edge-dock state (Rust already positioned the hidden window on launch).
+    if (cfg.edgeDock === 'left' || cfg.edgeDock === 'right') {
+      edgeDock = cfg.edgeDock;
+      edgeShown = true; // will slide in on hover; briefly show so user can find it
+      await invoke('dock_window', { edge: edgeDock, show: true });
+      scheduleSlideIn(2200);
+    }
     const path = await invoke('get_config_path');
     console.log('config:', path);
     render();

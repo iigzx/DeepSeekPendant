@@ -22,6 +22,8 @@ pub struct AppConfig {
     pub y: Option<f64>,
     pub opacity: f64,
     pub autostart: bool,
+    #[serde(default)]
+    pub edge_dock: Option<String>, // "left" | "right" | null
 }
 
 impl Default for AppConfig {
@@ -33,6 +35,7 @@ impl Default for AppConfig {
             y: None,
             opacity: 1.0,
             autostart: false,
+            edge_dock: None,
         }
     }
 }
@@ -189,6 +192,86 @@ fn set_window_size(app: AppHandle, width: f64, height: f64) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct EdgeInfo {
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+    win_x: i32,
+    win_y: i32,
+    win_w: u32,
+    win_h: u32,
+}
+
+fn monitor_work_area(win: &WebviewWindow) -> (i32, i32, u32, u32) {
+    if let Some(m) = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())
+    {
+        let a = m.work_area();
+        (a.position.x, a.position.y, a.size.width, a.size.height)
+    } else {
+        (0, 0, 1920, 1080)
+    }
+}
+
+/// Cursor X (physical px) and the current monitor's left/right edges.
+#[tauri::command]
+fn get_cursor_edge(app: AppHandle) -> Result<(f64, i32, i32), String> {
+    let win = app.get_webview_window("main").ok_or("main window missing")?;
+    let cursor = win.cursor_position().map_err(|e| e.to_string())?.x;
+    let (work_x, _, work_w, _) = monitor_work_area(&win);
+    Ok((cursor, work_x, work_x + work_w as i32))
+}
+
+#[tauri::command]
+fn get_edge_info(app: AppHandle) -> Result<EdgeInfo, String> {
+    let win = app.get_webview_window("main").ok_or("main window missing")?;
+    let pos = win.inner_position().map_err(|e| e.to_string())?;
+    let size = win.inner_size().map_err(|e| e.to_string())?;
+    let (work_x, work_y, work_w, work_h) = monitor_work_area(&win);
+    Ok(EdgeInfo {
+        work_x,
+        work_y,
+        work_w,
+        work_h,
+        win_x: pos.x,
+        win_y: pos.y,
+        win_w: size.width,
+        win_h: size.height,
+    })
+}
+
+/// Snap the window to a monitor edge. show=false hides it leaving a thin peek strip.
+#[tauri::command]
+fn dock_window(app: AppHandle, edge: String, show: bool) -> Result<(), String> {
+    let win = app.get_webview_window("main").ok_or("main window missing")?;
+    let (work_x, work_y, work_w, _work_h) = monitor_work_area(&win);
+    let size = win.inner_size().map_err(|e| e.to_string())?;
+    let cur_y = win.inner_position().map_err(|e| e.to_string())?.y;
+    let w = size.width as i32;
+    let peek = 16; // physical px left visible when hidden
+    let x = if edge == "left" {
+        if show { work_x + 6 } else { work_x - w + peek }
+    } else {
+        if show { work_x + work_w as i32 - w - 6 } else { work_x + work_w as i32 - peek }
+    };
+    // Clamp y inside the work area so a docked window can't drift off-screen vertically.
+    let y = cur_y.max(work_y + 2);
+    win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn move_window(app: AppHandle, x: f64, y: f64) -> Result<(), String> {
+    let win = app.get_webview_window("main").ok_or("main window missing")?;
+    win.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }))
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_usage_page(app: AppHandle) -> Result<(), String> {
     app.opener()
@@ -236,6 +319,10 @@ pub fn run() {
             save_window_position,
             resize_window,
             set_window_size,
+            get_cursor_edge,
+            get_edge_info,
+            dock_window,
+            move_window,
             open_usage_page,
             set_autostart,
             get_autostart,
@@ -268,10 +355,14 @@ pub fn run() {
                         let right = area.position.x as f64 + area.size.width as f64;
                         let x = (right - 210.0 * scale - 12.0 * scale) / scale;
                         let y = (area.position.y as f64 + 12.0 * scale) / scale;
-                        let _ = win.set_position(tauri::Position::Logical(
-                            tauri::LogicalPosition { x, y },
-                        ));
+                    let _ = win.set_position(tauri::Position::Logical(
+                        tauri::LogicalPosition { x, y },
+                    ));
                     }
+                }
+                // Restore edge-docked (hidden) state on launch.
+                if let Some(ref edge) = cfg.edge_dock {
+                    let _ = dock_window(app.handle().clone(), edge.clone(), false);
                 }
             }
 
