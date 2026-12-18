@@ -12,6 +12,8 @@ pub const PEEK_DIP: f64 = 16.0;
 pub const GAP_DIP: f64 = 6.0;
 pub const REVEAL_DIP: f64 = 32.0;
 pub const REVEAL_Y_TOLERANCE_DIP: f64 = 8.0;
+/// Compact window height; mirrors CARD_SIZES.collapsed.h in web/index.html.
+pub const COMPACT_HEIGHT_DIP: f64 = 74.0;
 pub const HIDE_DELAY: Duration = Duration::from_millis(700);
 pub const ANIMATION_DURATION: Duration = Duration::from_millis(140);
 const TICK: Duration = Duration::from_millis(16);
@@ -112,6 +114,7 @@ struct DockState {
     tray_hidden: bool,
     reveal_armed: bool,
     hide_since: Option<Instant>,
+    collapse_requested_at: Option<Instant>,
     animation: Option<Animation>,
     last_error: Option<String>,
 }
@@ -128,6 +131,7 @@ impl DockState {
             tray_hidden: false,
             reveal_armed: true,
             hide_since: None,
+            collapse_requested_at: None,
             animation: None,
             last_error: None,
         }
@@ -173,6 +177,12 @@ fn emit_state(app: &AppHandle, s: &DockState) {
 
 fn px(dip: f64, scale: f64) -> i32 {
     (dip * scale.max(0.5)).round().max(1.0) as i32
+}
+
+/// The hidden rail must only inherit the compact card's height. Anything
+/// taller is an expanded panel (or an auxiliary dialog, which is ui_blocked).
+fn exceeds_compact_height(height: i32, scale: f64) -> bool {
+    height > px(COMPACT_HEIGHT_DIP, scale).saturating_add(2)
 }
 
 fn clamp_axis(value: i32, length: i32, area_start: i32, area_len: i32) -> i32 {
@@ -724,8 +734,23 @@ fn tick(app: &AppHandle, win: &WebviewWindow, shared: &DockShared) {
             let active = pointer_keeps_shown(cursor, rect, edge, monitor.work, monitor.scale);
             if s.ui_blocked || active {
                 s.hide_since = None;
+                s.collapse_requested_at = None;
             } else if let Some(since) = s.hide_since {
                 if now.saturating_duration_since(since) >= HIDE_DELAY {
+                    if exceeds_compact_height(rect.h, monitor.scale) {
+                        // Never hide an expanded panel: it would leave a tall
+                        // rail. Ask the frontend to collapse first; the resize
+                        // re-anchors the compact window, and a later tick hides it.
+                        let ask = s.collapse_requested_at.map_or(true, |at| {
+                            now.saturating_duration_since(at) >= Duration::from_millis(250)
+                        });
+                        if ask {
+                            s.collapse_requested_at = Some(now);
+                            let _ = app.emit("dock-collapse-request", ());
+                        }
+                        return;
+                    }
+                    s.collapse_requested_at = None;
                     let target = hidden_position(
                         edge,
                         monitor.work,
@@ -796,6 +821,7 @@ fn tick(app: &AppHandle, win: &WebviewWindow, shared: &DockShared) {
                 );
                 s.phase = DockPhase::DockedShown;
                 s.hide_since = None;
+                s.collapse_requested_at = None;
                 s.reveal_armed = true;
                 start_animation(&mut s, Point { x: rect.x, y: rect.y }, target, now);
                 emit_state(app, &s);
@@ -829,6 +855,7 @@ fn finish_drag(
         s.anchor_y = anchor_y;
         s.reveal_armed = false;
         s.hide_since = None;
+        s.collapse_requested_at = None;
         s.animation = None;
         if let Err(e) = set_position(win, target) {
             note_error(s, format!("snap hidden position failed: {e}"));
@@ -846,6 +873,7 @@ fn finish_drag(
         s.anchor_y = target.y;
         s.reveal_armed = true;
         s.hide_since = None;
+        s.collapse_requested_at = None;
         s.animation = None;
         if let Err(e) = set_position(win, target) {
             note_error(s, format!("place floating window after drag: {e}"));
@@ -925,6 +953,7 @@ pub async fn start_dragging(app: AppHandle, dock: State<'_, DockShared>) -> Resu
         s.dragging = true;
         s.animation = None;
         s.hide_since = None;
+        s.collapse_requested_at = None;
         s.ui_blocked = false;
     }
     if let Err(e) = win.start_dragging() {
@@ -998,6 +1027,7 @@ pub async fn dock_to(
     s.tray_hidden = false;
     s.reveal_armed = true;
     s.hide_since = None;
+    s.collapse_requested_at = None;
     let _ = win.show();
     start_animation(&mut s, Point { x: rect.x, y: rect.y }, target, now);
     if let Err(e) = persist_geometry(&s, None) {
@@ -1053,6 +1083,7 @@ pub async fn undock(app: AppHandle, dock: State<'_, DockShared>) -> Result<(), S
     s.tray_hidden = false;
     s.reveal_armed = true;
     s.hide_since = None;
+    s.collapse_requested_at = None;
     s.animation = None;
     let _ = win.show();
     if let Err(e) = set_position(&win, target) {
@@ -1080,6 +1111,7 @@ pub async fn set_ui_blocked(
         s.ui_blocked = blocked;
         if blocked {
             s.hide_since = None;
+            s.collapse_requested_at = None;
         } else if s.phase == DockPhase::DockedShown {
             s.hide_since = Some(Instant::now());
         }
@@ -1115,6 +1147,7 @@ pub(crate) fn handle_tray_click(app: &AppHandle, shared: &DockShared, win: &Webv
                 }).ok();
                 s.phase = DockPhase::DockedShown;
                 s.hide_since = None;
+                s.collapse_requested_at = None;
                 s.reveal_armed = true;
                 s.monitor = Some(monitor);
             }
@@ -1126,6 +1159,7 @@ pub(crate) fn handle_tray_click(app: &AppHandle, shared: &DockShared, win: &Webv
         s.dragging = false;
         s.animation = None;
         s.hide_since = None;
+        s.collapse_requested_at = None;
         let _ = win.hide();
         emit_state(app, &s);
     }
@@ -1386,5 +1420,19 @@ mod tests {
             animation_point(from, to, Duration::from_secs(1), total),
             to
         );
+    }
+
+    #[test]
+    fn only_expanded_height_requires_collapse_before_hide() {
+        // 150% DPI: compact 74 DIP -> 111 px, expanded 196 DIP -> 294 px.
+        assert!(!exceeds_compact_height(111, 1.5));
+        assert!(exceeds_compact_height(294, 1.5));
+        // Allow a couple of pixels for platform rounding at other scales.
+        assert!(!exceeds_compact_height(93, 1.25));
+        assert!(exceeds_compact_height(245, 1.25));
+        assert!(!exceeds_compact_height(74, 1.0));
+        assert!(exceeds_compact_height(196, 1.0));
+        assert!(!exceeds_compact_height(148, 2.0));
+        assert!(exceeds_compact_height(392, 2.0));
     }
 }

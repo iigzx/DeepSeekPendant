@@ -414,19 +414,27 @@ function askKey() {
   );
 }
 
-async function toggleExpand() {
-  if (modalOpen || ctxOpen) return;
-  const next = !expanded;
+async function setExpanded(next) {
+  if (expanded === next) return true;
   expanded = next;
   $('card').classList.toggle('expanded', expanded);
   try {
     await invoke('resize_window', { expanded });
+    return true;
   } catch (e) {
     console.error('切换展开状态失败', e);
-    expanded = !next;
-    $('card').classList.toggle('expanded', expanded);
-    try { await invoke('resize_window', { expanded }); } catch (_) {}
+    if (expanded === next) {
+      expanded = !next;
+      $('card').classList.toggle('expanded', expanded);
+      try { await invoke('resize_window', { expanded }); } catch (_) {}
+    }
+    return false;
   }
+}
+
+async function toggleExpand() {
+  if (modalOpen || ctxOpen) return;
+  await setExpanded(!expanded);
 }
 
 async function openUsage() {
@@ -511,6 +519,9 @@ async function handleCommand(cmd) {
     });
   } else if (cmd === 'dock-left' || cmd === 'dock-right') {
     try {
+      // Dock as the compact card: the native hidden strip must never inherit
+      // the expanded panel's height.
+      if (!(await setExpanded(false))) return;
       await invoke('dock_to', { edge: cmd === 'dock-left' ? 'left' : 'right' });
     } catch (e) { console.warn('贴边失败', e); }
   } else if (cmd === 'undock') {
@@ -561,9 +572,14 @@ $('main').addEventListener('click', toggleExpand);
 
 // Native window drag, coordinated by the Rust controller (snap, hover and
 // auto-hide are driven there; the webview no longer polls the pointer).
-$('head').addEventListener('mousedown', (e) => {
+// Collapse an expanded card BEFORE handing the drag to the native window, so
+// releasing near an edge snaps a compact card (and therefore a compact rail).
+$('head').addEventListener('mousedown', async (e) => {
   if (e.button !== 0 || modalOpen || ctxOpen) return;
-  invoke('start_dragging').catch((err) => console.warn('拖动失败', err));
+  try {
+    if (expanded && !(await setExpanded(false))) return;
+    await invoke('start_dragging');
+  } catch (err) { console.warn('拖动失败', err); }
 });
 
 document.querySelectorAll('[data-act]').forEach((btn) => {
@@ -599,6 +615,12 @@ listen('tray-refresh', () => refresh());
 listen('tray-open', () => openUsage());
 listen('tray-toggle', () => toggleExpand());
 listen('dock-state', (ev) => applyDockState(ev.payload));
+// The native controller asks us to collapse before it starts hiding an
+// expanded card. Await the native resize so hiding always uses the compact
+// height and the rail cannot inherit the expanded panel's dimensions.
+listen('dock-collapse-request', async () => {
+  if (expanded) await setExpanded(false);
+});
 
 (async function init() {
   try {
