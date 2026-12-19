@@ -148,6 +148,28 @@
     cursor: pointer; white-space: nowrap;
   }
   .ctx div:hover { background: var(--blue-soft); color: #fff; }
+  .ctx div[data-cmd="autostart"] {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .ctx-toggle-state {
+    display: inline-flex; align-items: center; gap: 4px;
+    color: var(--muted); font-size: 10px;
+  }
+  .ctx-toggle-mark {
+    width: 14px; height: 14px; border-radius: 50%;
+    display: inline-grid; place-items: center; flex: none;
+    border: 1px solid rgba(255, 255, 255, .28);
+    color: transparent; font-size: 10px; font-weight: 700; line-height: 1;
+  }
+  .ctx div[data-cmd="autostart"].on .ctx-toggle-state { color: #cbd6ff; }
+  .ctx div[data-cmd="autostart"].on .ctx-toggle-mark {
+    border-color: var(--blue); background: var(--blue); color: #fff;
+  }
+  .ctx div[data-cmd="autostart"].busy { cursor: progress; opacity: .72; }
+  .ctx div[data-cmd="autostart"].failed .ctx-toggle-state { color: #ff8a80; }
+  .ctx div[data-cmd="autostart"].failed .ctx-toggle-mark {
+    border-color: #ff8a80; color: #ff8a80;
+  }
   .ctx hr { border: 0; border-top: 1px solid var(--line); margin: 3px 2px; }
 </style>
 </head>
@@ -195,7 +217,10 @@
     <div data-cmd="key">设置 API Key…</div>
     <div data-cmd="clear">清空 API Key</div>
     <hr />
-    <div data-cmd="autostart">开机自启</div>
+    <div data-cmd="autostart" id="autostartToggle" role="menuitemcheckbox" aria-checked="false">
+      <span>开机自启</span>
+      <span class="ctx-toggle-state"><span class="ctx-toggle-mark" id="autostartMark" aria-hidden="true"></span><span id="autostartStatus" aria-live="polite">读取中</span></span>
+    </div>
     <div data-cmd="opacity">透明度…</div>
     <div data-cmd="dock-left">贴左边缘</div>
     <div data-cmd="dock-right">贴右边缘</div>
@@ -233,6 +258,9 @@ let modalState = null; // { onOk }
 let ctxOpen = false;
 let swallowNextClick = false;
 let suppressCtxUntil = 0;
+let autostartBusy = false;
+let autostartFailed = false;
+let autostartErrorTimer = null;
 
 // UI-only coordination: the native DockController positions/hides the window.
 // No JS interval or timeout participates in docking, hover, hiding or animation.
@@ -280,6 +308,52 @@ function render() {
   f.classList.toggle('err', !!lastErr);
   f.title = lastErr || ('刷新间隔 ' + cfg.refreshMinutes + ' 分钟 · 上次 ' + new Date(lastAt).toLocaleTimeString('zh-CN'));
   $('minutes').value = cfg.refreshMinutes;
+  renderAutostart();
+}
+
+function renderAutostart() {
+  if (!cfg) return;
+  const row = $('autostartToggle');
+  const on = !!cfg.autostart;
+  row.classList.toggle('on', on);
+  row.classList.toggle('busy', autostartBusy);
+  row.classList.toggle('failed', autostartFailed);
+  row.setAttribute('aria-checked', String(on));
+  row.setAttribute('aria-busy', String(autostartBusy));
+  $('autostartMark').textContent = autostartBusy ? '…' : autostartFailed ? '!' : on ? '✓' : '';
+  $('autostartStatus').textContent = autostartBusy ? '切换中' : autostartFailed ? '设置失败' : on ? '已开启' : '已关闭';
+}
+
+async function toggleAutostart() {
+  if (!cfg || autostartBusy) return;
+  if (autostartErrorTimer) { clearTimeout(autostartErrorTimer); autostartErrorTimer = null; }
+  autostartFailed = false;
+  autostartBusy = true;
+  renderAutostart();
+  try {
+    const next = !cfg.autostart;
+    await invoke('set_autostart', { enabled: next });
+    cfg.autostart = next;
+    try {
+      // Show the state the OS actually reports, not just the requested value.
+      cfg.autostart = await invoke('get_autostart');
+    } catch (e) { console.warn('读取开机自启状态失败', e); }
+    if (!(await persist())) autostartFailed = true;
+  } catch (e) {
+    console.warn('切换开机自启失败', e);
+    try { cfg.autostart = await invoke('get_autostart'); } catch (_) {}
+    autostartFailed = true;
+  } finally {
+    autostartBusy = false;
+    renderAutostart();
+  }
+  if (autostartFailed) {
+    autostartErrorTimer = setTimeout(() => {
+      autostartFailed = false;
+      autostartErrorTimer = null;
+      renderAutostart();
+    }, 2400);
+  }
 }
 
 async function persist() {
@@ -588,12 +662,7 @@ async function handleCommand(cmd) {
     if (await persist()) askKey();
     else { cfg.apiKey = oldKey; render(); }
   } else if (cmd === 'autostart') {
-    const next = !cfg.autostart;
-    try {
-      await invoke('set_autostart', { enabled: next });
-      cfg.autostart = next;
-      await persist();
-    } catch (e) { console.warn('切换开机自启失败', e); }
+    await toggleAutostart();
   } else if (cmd === 'opacity') {
     ask('透明度', '输入 30–100。100 为完全不透明。', String(Math.round(cfg.opacity * 100)), '100', async (v) => {
       const old = cfg.opacity;
@@ -649,7 +718,8 @@ $('ctx').addEventListener('click', async (e) => {
   if (!el) return;
   e.stopPropagation();
   const cmd = el.dataset.cmd;
-  await hideCtx();
+  // Keep the menu open on this toggle so its check mark / status can be read.
+  if (cmd !== 'autostart') await hideCtx();
   await handleCommand(cmd);
 });
 
