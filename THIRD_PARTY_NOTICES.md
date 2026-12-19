@@ -1,8 +1,9 @@
 # Third-party notices
 
-The optional **Deepy 小鲸鱼** appearance includes artwork derived from the
-following open-source projects. These notices apply to the derived whale
-animation and sprite format, not to the project as a whole.
+The optional **Deepy 小鲸鱼** appearance is a transparent desktop companion
+whose pixel artwork comes from the following open-source projects. These
+notices apply to the derived whale animation and sprite format, not to the
+project as a whole.
 
 ## dsh-ui-whale — pixel whale frames
 
@@ -11,9 +12,10 @@ animation and sprite format, not to the project as a whole.
   `src/components/whaleIdle.ts`.
 - Linked through: <https://github.com/ccch1mneyyy/dsh-TUI> (`assets/deepy/frames.json`).
 - License: BSD 3-Clause (Copyright (c) 2026, lhh010).
-- Changes: a subset of animations is embedded in `web/deepy-sprites.js`; the
-  desktop pendant adds its own ocean palette, layout, skin switching, and
-  refresh/tickle reactions. The pixel artwork is not claimed as original.
+- Changes: a subset of animations is reduced and embedded in
+  `web/deepy-sprites.js`; the desktop pendant adds its own transparent
+  companion stage, balance bubble, animations and drag/dock behavior. The
+  pixel artwork is not claimed as original.
 
 ```text
 BSD 3-Clause License

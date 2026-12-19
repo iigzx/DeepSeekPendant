@@ -193,8 +193,10 @@
   .ctx .ctx-choice.selected .ctx-choice-mark { color: #a9d8ff; }
   .ctx hr { border: 0; border-top: 1px solid var(--line); margin: 3px 2px; }
 
-  /* Deepy ocean skin. Only paint, typography and the companion canvas change;
-     every card/menu/window rectangle stays owned by the existing geometry. */
+  /* Deepy companion skin: the desktop only holds a pixel whale. There is no
+     card or rail in this skin. A small speech bubble appears above the whale
+     on hover; the native controller keeps the window beside the whale while
+     the transparent stage grows to fit that bubble. */
   body[data-skin="deepy"] {
     --blue: #4e6fff;
     --blue-soft: rgba(103, 150, 255, .2);
@@ -202,73 +204,59 @@
     --muted: #9bb2d9;
     --line: rgba(137, 180, 255, .16);
   }
-  body[data-skin="deepy"] .card {
-    background:
-      radial-gradient(115% 95% at 94% 27%, rgba(82, 137, 255, .30) 0%, rgba(82, 137, 255, 0) 57%),
-      linear-gradient(150deg, rgba(17, 39, 84, .97) 0%, rgba(10, 25, 58, .98) 55%, rgba(10, 21, 49, .985) 100%);
-    border-color: rgba(131, 177, 255, .27);
-    border-radius: 15px;
-    box-shadow: inset 0 1px 0 rgba(179, 215, 255, .08);
+  body[data-skin="deepy"] .card,
+  body[data-skin="deepy"] .dock-rail { display: none !important; }
+  .deepy-pet { display: none; }
+  body[data-skin="deepy"] .deepy-pet {
+    display: block; position: absolute; bottom: 0; width: 56px; height: 40px;
+    left: 2px; z-index: 10; cursor: grab;
   }
-  body[data-skin="deepy"].docked .card { border-color: rgba(131, 177, 255, .27); }
-  body[data-skin="deepy"] .head { position: relative; z-index: 4; gap: 6px; }
-  body[data-skin="deepy"] .dot {
-    background: linear-gradient(135deg, #8ee7ff 10%, #4e8dff 72%);
-    box-shadow: 0 0 0 2px rgba(106, 188, 255, .12), 0 0 8px rgba(88, 167, 255, .55);
+  body[data-skin="deepy"] .deepy-pet:active { cursor: grabbing; }
+  /* The native stage grows toward the bubble side while this anchors the
+     whale to the opposite edge. The whale therefore never shifts on hover. */
+  body[data-skin="deepy"].pet-grow-left .deepy-pet { left: auto; right: 2px; }
+  .pet-whale {
+    display: block; width: 56px; height: 40px; image-rendering: pixelated;
+    outline: none; cursor: inherit;
   }
-  body[data-skin="deepy"] .brand {
-    color: #cfe4ff; letter-spacing: 1.25px; text-shadow: 0 1px 0 rgba(4, 12, 28, .35);
+  .pet-bubble {
+    position: absolute; left: 0; bottom: calc(100% + 4px); height: 26px;
+    display: flex; align-items: center; gap: 5px; padding: 0 8px;
+    white-space: nowrap; pointer-events: none; z-index: 20;
+    color: #f4f9ff; border-radius: 12px;
+    border: 1px solid rgba(127, 180, 255, .38);
+    background: linear-gradient(160deg, #122c5c 0%, #0c2149 100%);
+    box-shadow: 0 4px 12px rgba(1, 8, 24, .36), inset 0 1px 0 rgba(206, 229, 255, .12);
+    opacity: 0; visibility: hidden; transform: translateY(5px) scale(.94);
+    transform-origin: left bottom;
+    transition: opacity .1s ease, transform .12s cubic-bezier(.2,.8,.2,1), visibility 0s linear .12s;
   }
-  body[data-skin="deepy"] .grip { margin-left: 3px; color: rgba(164, 196, 244, .62); }
-  /* A flex item can carry z-index without becoming the containing block for
-     the freshness label, which belongs beside the brand on the header row. */
-  body[data-skin="deepy"] .main { z-index: 4; pointer-events: none; }
-  body[data-skin="deepy"] .amount {
-    color: #f5f9ff; letter-spacing: -.5px;
-    text-shadow: 0 1px 0 rgba(3, 11, 27, .32); pointer-events: auto;
+  .pet-bubble::after {
+    content: ""; position: absolute; left: 23px; bottom: -4px;
+    width: 8px; height: 8px; border-radius: 1px; background: #0c2149;
+    transform: rotate(45deg);
   }
-  body[data-skin="deepy"] .fresh {
-    position: absolute; top: 3.5px; right: 8px; z-index: 5;
-    max-width: 88px; padding: 1px 5px; color: #a9c7f2; font-size: 9.5px; line-height: 11px;
-    letter-spacing: .1px; pointer-events: auto; border-radius: 999px;
-    border: 1px solid rgba(137, 180, 255, .12); background: rgba(8, 23, 54, .72);
+  body[data-skin="deepy"].pet-grow-left .pet-bubble {
+    left: auto; right: 0; transform-origin: right bottom;
   }
-  body[data-skin="deepy"] .fresh.err { color: #ff9ba7; border-color: rgba(255, 138, 154, .22); }
-  .deepy-art { display: none; }
-  body[data-skin="deepy"] .deepy-art {
-    display: block; position: absolute; top: 2px; right: 0; z-index: 3;
-    width: 84px; height: 60px; image-rendering: pixelated;
-    cursor: pointer; outline: none;
+  body[data-skin="deepy"].pet-grow-left .pet-bubble::after { left: auto; right: 23px; }
+  body[data-skin="deepy"].pet-peeking .pet-bubble {
+    opacity: 1; visibility: visible; transform: translateY(0) scale(1);
+    transition-delay: 0s;
   }
-  body[data-skin="deepy"] .detail { position: relative; z-index: 4; }
-  body[data-skin="deepy"] .divider {
-    background: linear-gradient(90deg, rgba(129, 179, 255, .27), rgba(129, 179, 255, .07));
+  .pet-bubble-label { font-size: 9.5px; font-weight: 500; color: #9bbbe8; letter-spacing: .2px; }
+  .pet-bubble-amount {
+    font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    font-size: 13px; font-weight: 700; line-height: 1; letter-spacing: -.15px;
+    color: #f4f9ff; font-variant-numeric: tabular-nums;
   }
-  body[data-skin="deepy"] .row b { color: #edf6ff; }
-  body[data-skin="deepy"] .int input {
-    border-color: rgba(128, 177, 255, .23); border-radius: 6px;
-    background: rgba(99, 151, 255, .10); color: #f1f8ff;
-  }
-  body[data-skin="deepy"] .int input:focus {
-    border-color: #75baff; background: rgba(99, 151, 255, .17);
-  }
-  body[data-skin="deepy"] button {
-    border-color: rgba(128, 177, 255, .22); border-radius: 7px;
-    background: rgba(105, 153, 255, .09); color: #d9e8ff; font-weight: 500;
-  }
-  body[data-skin="deepy"] button:hover {
-    border-color: rgba(143, 194, 255, .34); background: rgba(105, 153, 255, .17);
-  }
-  body[data-skin="deepy"] button.primary {
-    border-color: #78a0ff; color: #fff;
-    background: linear-gradient(180deg, #6c97ff 0%, #4e78ff 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 2px 5px rgba(3, 12, 35, .28);
-  }
-  body[data-skin="deepy"] button.primary:hover { filter: brightness(1.08); }
-  body[data-skin="deepy"] .dock-rail {
-    background: linear-gradient(180deg, #5f9bff 0%, #4e6fff 52%, #3d72f6 100%);
-  }
-  body[data-skin="deepy"] .dock-rail::before { background: rgba(244, 251, 255, .94); }
+  .pet-bubble-amount.long { font-size: 11px; letter-spacing: -.25px; }
+  .pet-bubble-fresh { margin-left: 1px; font-size: 9px; color: #8faedb; font-variant-numeric: tabular-nums; }
+  .pet-bubble-fresh::before { content: "·"; margin-right: 3px; color: #597fbb; }
+  .pet-bubble-fresh.err { color: #ff9ba7; }
+
+  /* The menu and its dialogs keep the ocean palette while the companion and
+     its hover bubble stay the only resting visuals. */
   body[data-skin="deepy"] .ctx {
     background: rgba(11, 27, 59, .985); border-color: rgba(128, 177, 255, .24);
     box-shadow: 0 10px 28px rgba(1, 7, 24, .62);
@@ -294,7 +282,6 @@
     <div class="head" id="head">
       <span class="dot"></span><span class="brand">DeepSeek</span><span class="grip">⋮⋮</span>
     </div>
-    <canvas id="deepyWhale" class="deepy-art" width="42" height="30" role="img" aria-label="Deepy 小鲸鱼，点一下摸摸它" title="Deepy · 点一下摸摸它"></canvas>
     <div class="main" id="main">
       <div class="amount" id="amount">¥ —</div>
       <div class="fresh" id="fresh">加载中…</div>
@@ -310,6 +297,17 @@
         <button data-act="refresh" class="primary">刷新</button>
       </div>
     </div>
+  </div>
+
+  <div class="deepy-pet" id="deepyPet">
+    <div class="pet-bubble" id="petBubble" role="status" aria-live="polite">
+      <span class="pet-bubble-label">总余额</span>
+      <strong class="pet-bubble-amount" id="petAmount">¥ —</strong>
+      <span class="pet-bubble-fresh" id="petFresh">等待刷新</span>
+    </div>
+    <canvas id="deepyWhale" class="pet-whale" width="42" height="30" role="img"
+      aria-label="Deepy 小鲸鱼，悬停显示余额，点一下摸摸它，按住左键拖动"
+      title="Deepy · 悬停看余额 · 点一下摸摸它 · 按住拖动"></canvas>
   </div>
 
   <div class="modal" id="modal">
@@ -363,6 +361,16 @@ const CARD_SIZES = {
   collapsed: { w: 200, h: 74 },
   expanded: { w: 224, h: 196 },
 };
+// Deepy rests in a transparent window just wide enough for the whale and tall
+// enough to reserve the bubble above it. Hover expands only the width, to the
+// right when floating/left-docked and to the left when right-docked.
+const PET_SIZES = {
+  rest: { w: 64, h: 74 },
+  peek: { w: 196, h: 74 },
+};
+// The bubble fades for 120ms. Waiting a little longer before shrinking the
+// native stage means its tail is never clipped by the right/bottom edge.
+const PET_HIDE_DELAY_MS = 160;
 const MODAL_SIZE = { w: 300, h: 150 };
 // Wide enough for the full context menu even when opened near the bottom of
 // an expanded card. Rust re-anchors the grown window inside the work area.
@@ -386,6 +394,12 @@ let suppressCtxUntil = 0;
 let autostartBusy = false;
 let autostartFailed = false;
 let autostartErrorTimer = null;
+let petHovered = false;
+let petPeeked = false; // native companion window is currently at PET_SIZES.peek
+let petLeaveTimer = null;
+let petSyncJob = null;
+let petDrag = null;
+let suppressPetClickUntil = 0;
 
 // UI-only coordination: the native DockController positions/hides the window.
 // No JS interval or timeout participates in docking, hover, hiding or animation.
@@ -448,7 +462,8 @@ const DeepySkin = (() => {
         if (!enabled || run !== generation) return;
         if (index < frames.length) { next(); return; }
         if (!looping) {
-          if (key === 'idle-spout') play('idle');
+          idleLoops = 0;
+          if (key === 'idle-spout' || after === 'idle') play('idle', { loop: true });
           else play(after);
           return;
         }
@@ -482,7 +497,7 @@ const DeepySkin = (() => {
       play(name, options);
     },
     busy() { if (enabled) play('thinking', { loop: true }); },
-    rest() { if (enabled) play('idle', { loop: true }); },
+    rest() { if (enabled) { idleLoops = 0; play('idle', { loop: true }); } },
   };
 })();
 
@@ -502,24 +517,84 @@ function renderSkinChoices() {
   });
 }
 
-function applySkin(id) {
+function isDeepy() {
+  return !!cfg && normalizeSkin(cfg.skin) === 'deepy';
+}
+
+function resetPetHover() {
+  petHovered = false;
+  if (petLeaveTimer) { clearTimeout(petLeaveTimer); petLeaveTimer = null; }
+  document.body.classList.remove('pet-peeking');
+}
+
+// The native size changes are serialized in resizeWindow(). One state pump
+// converges on the latest hover/aux state even if the pointer moves while the
+// monitor is still resizing the transparent stage.
+async function syncPetWindow() {
+  if (petSyncJob) return petSyncJob;
+  const job = (async () => {
+    // Yield once so `job` is published before even a no-op pass can finish.
+    await Promise.resolve();
+    try {
+      while (isDeepy() && !modalOpen && !ctxOpen) {
+        const want = petHovered;
+        if (want === petPeeked) {
+          document.body.classList.toggle('pet-peeking', want);
+          break;
+        }
+        const size = want ? PET_SIZES.peek : PET_SIZES.rest;
+        if (!want) document.body.classList.remove('pet-peeking');
+        const ok = await resizeWindow(size.w, size.h);
+        if (!ok) {
+          document.body.classList.remove('pet-peeking');
+          break;
+        }
+        if (!isDeepy() || modalOpen || ctxOpen) break;
+        petPeeked = want;
+        // If the pointer left while the native width was still growing, do
+        // not flash the bubble on the next lap; shrink straight back.
+        document.body.classList.toggle('pet-peeking', want && petHovered);
+      }
+    } finally {
+      if (petSyncJob === job) petSyncJob = null;
+    }
+  })();
+  petSyncJob = job;
+  return job;
+}
+
+async function applySkin(id) {
   const skin = normalizeSkin(id);
+  resetPetHover();
+  petPeeked = false;
   document.body.dataset.skin = skin;
   renderSkinChoices();
   DeepySkin.setEnabled(skin === 'deepy');
+  try {
+    if (skin === 'deepy') {
+      await invoke('set_companion_mode', { enabled: true });
+      try { applyDockState(await invoke('get_dock_state')); } catch (e) { console.warn(e); }
+      await resizeWindow(PET_SIZES.rest.w, PET_SIZES.rest.h);
+    } else {
+      await invoke('set_companion_mode', { enabled: false });
+      await invoke('resize_window', { expanded: false });
+    }
+  } catch (e) {
+    console.warn('切换皮肤窗口布局失败', e);
+  }
 }
 
 async function setSkin(id) {
   if (!cfg) return;
   const old = normalizeSkin(cfg.skin);
   const next = normalizeSkin(id);
-  if (next === old) { applySkin(next); return; }
+  if (next === old) return;
   cfg.skin = next;
-  applySkin(next);
-  if (!(await persist())) {
-    cfg.skin = old;
-    applySkin(old);
-  }
+  document.body.dataset.skin = next;
+  renderSkinChoices();
+  const saved = await persist();
+  if (!saved) cfg.skin = old;
+  await applySkin(saved ? next : old);
 }
 
 function fmt(s) {
@@ -533,7 +608,11 @@ function clampInt(v, lo, hi, fallback) {
   const n = parseInt(v, 10);
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 }
-function cardSize() { return expanded ? CARD_SIZES.expanded : CARD_SIZES.collapsed; }
+function cardSize() {
+  // Dialogs and menus always return to the compact resting companion.
+  if (isDeepy()) return PET_SIZES.rest;
+  return expanded ? CARD_SIZES.expanded : CARD_SIZES.collapsed;
+}
 
 function pickBalance() {
   const list = (balance && balance.balance_infos) || [];
@@ -553,7 +632,10 @@ function freshText() {
 function render() {
   if (!cfg) return;
   const b = pickBalance();
-  $('amount').textContent = b ? symbol(b.currency) + ' ' + fmt(b.total_balance) : '¥ —';
+  const mainAmount = b ? symbol(b.currency) + ' ' + fmt(b.total_balance) : '¥ —';
+  $('amount').textContent = mainAmount;
+  $('petAmount').textContent = mainAmount;
+  $('petAmount').classList.toggle('long', mainAmount.length > 11);
   $('total').textContent = b ? symbol(b.currency) + ' ' + fmt(b.total_balance) : '—';
   $('topped').textContent = b ? symbol(b.currency) + ' ' + fmt(b.topped_up_balance) : '—';
   $('granted').textContent = b ? symbol(b.currency) + ' ' + fmt(b.granted_balance) : '—';
@@ -561,6 +643,10 @@ function render() {
   f.textContent = freshText();
   f.classList.toggle('err', !!lastErr);
   f.title = lastErr || ('刷新间隔 ' + cfg.refreshMinutes + ' 分钟 · 上次 ' + new Date(lastAt).toLocaleTimeString('zh-CN'));
+  const pf = $('petFresh');
+  pf.textContent = freshText();
+  pf.classList.toggle('err', !!lastErr);
+  pf.title = f.title;
   $('minutes').value = cfg.refreshMinutes;
   renderAutostart();
 }
@@ -644,14 +730,21 @@ function applyTimer() {
   timer = setInterval(refresh, cfg.refreshMinutes * 60 * 1000);
 }
 
-async function resizeWindow(w, h) {
-  try {
-    await invoke('set_window_size', { width: w, height: h });
-    return true;
-  } catch (e) {
-    console.error('调整窗口尺寸失败', e);
-    return false;
-  }
+let sizeChain = Promise.resolve();
+function resizeWindow(w, h) {
+  // Only one native resize may be in flight. In particular, a quick hover in
+  // and out must not invert the order of the companion's peek/rest widths.
+  const job = sizeChain.catch(() => false).then(async () => {
+    try {
+      await invoke('set_window_size', { width: w, height: h });
+      return true;
+    } catch (e) {
+      console.error('调整窗口尺寸失败', e);
+      return false;
+    }
+  });
+  sizeChain = job;
+  return job;
 }
 
 // Serialize set_ui_blocked requests so a quick modal/menu open-close sequence
@@ -687,6 +780,7 @@ function applyDockState(s) {
   body.classList.toggle('dock-hidden', docked && s.phase === 'dockedHidden');
   body.classList.toggle('rail-left', docked && s.edge === 'left');
   body.classList.toggle('rail-right', docked && s.edge === 'right');
+  body.classList.toggle('pet-grow-left', !!s.companionGrowLeft);
   if (s.lastError) console.warn('dock:', s.lastError);
 }
 
@@ -694,6 +788,8 @@ function applyDockState(s) {
 
 function ask(title, hint, value, placeholder, onOk, canCancel) {
   if (modalOpen) return;
+  resetPetHover();
+  petPeeked = false;
   modalOpen = true;
   modalState = { onOk };
   $('mtitle').textContent = title;
@@ -725,6 +821,7 @@ function resolveModal(ok) {
   (async () => {
     const size = cardSize();
     await resizeWindow(size.w, size.h);
+    petPeeked = false;
     if (!modalOpen && !ctxOpen) document.body.classList.remove('aux-open');
     if (ok && state.onOk) {
       try { await state.onOk(value); } catch (e) { console.error(e); }
@@ -851,6 +948,7 @@ async function setExpanded(next) {
 }
 
 async function toggleExpand() {
+  if (isDeepy()) return;
   if (modalOpen || ctxOpen || collapsePromise || expandPromise) return;
   await setExpanded(!expanded);
 }
@@ -863,6 +961,8 @@ async function openUsage() {
 
 async function showCtx(fallbackX, fallbackY) {
   if (!cfg || modalOpen || ctxOpen) return;
+  resetPetHover();
+  petPeeked = false;
   ctxOpen = true;
   updateUiLock();
   document.body.classList.add('aux-open');
@@ -896,6 +996,7 @@ async function hideCtx() {
   updateUiLock();
   const size = cardSize();
   await resizeWindow(size.w, size.h);
+  petPeeked = false;
   if (!ctxOpen && !modalOpen) document.body.classList.remove('aux-open');
 }
 
@@ -985,10 +1086,117 @@ $('ctx').addEventListener('click', async (e) => {
 // ---- Card interactions ---------------------------------------------------
 
 $('main').addEventListener('click', toggleExpand);
+
+// ---- Companion hover, petting and drag -----------------------------------
+
+function petHoverEnter() {
+  if (!isDeepy() || modalOpen || ctxOpen) return;
+  if (petLeaveTimer) { clearTimeout(petLeaveTimer); petLeaveTimer = null; }
+  if (petHovered) return;
+  petHovered = true;
+  syncPetWindow();
+}
+
+async function petPointerOverWhale() {
+  try {
+    const p = await invoke('get_cursor_viewport');
+    const r = $('deepyPet').getBoundingClientRect();
+    return Number.isFinite(p.x) && Number.isFinite(p.y)
+      && p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+  } catch (_) {
+    return false;
+  }
+}
+
+function petHoverLeave() {
+  if (!isDeepy() || !petHovered) return;
+  petHovered = false;
+  // Fade the bubble first; only shrink the native stage once its pointer tail
+  // has disappeared, otherwise the right/bottom edge clips it mid-transition.
+  document.body.classList.remove('pet-peeking');
+  if (petLeaveTimer) clearTimeout(petLeaveTimer);
+  petLeaveTimer = setTimeout(async () => {
+    petLeaveTimer = null;
+    if (!isDeepy() || modalOpen || ctxOpen || petHovered || petDrag) return;
+    // Moving the native stage can emit a transient pointerleave while the
+    // cursor is still physically over the whale. Only the real OS cursor wins.
+    if (await petPointerOverWhale()) {
+      if (!isDeepy() || modalOpen || ctxOpen || petHovered) return;
+      petHovered = true;
+    }
+    syncPetWindow();
+  }, PET_HIDE_DELAY_MS);
+}
+
+$('deepyPet').addEventListener('pointerenter', petHoverEnter);
+$('deepyPet').addEventListener('pointerleave', petHoverLeave);
+
+$('deepyWhale').addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !isDeepy() || modalOpen || ctxOpen || petDrag) return;
+  petDrag = { x: e.screenX, y: e.screenY, moved: false };
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!petDrag || petDrag.moved) return;
+  if (Math.hypot(e.screenX - petDrag.x, e.screenY - petDrag.y) < 4) return;
+  const drag = petDrag;
+  drag.moved = true;
+  suppressPetClickUntil = Infinity;
+  resetPetHover();
+  (async () => {
+    await new Promise((resolve) => setTimeout(resolve, PET_HIDE_DELAY_MS));
+    await syncPetWindow();
+    // Let the controller see the real stage first; dragging then moves the
+    // whale itself, with no panel attached to it.
+    DeepySkin.react('drag', { loop: true });
+    try { await invoke('start_dragging'); }
+    catch (err) { console.warn('拖动失败', err); }
+    finally {
+      DeepySkin.rest();
+      // Windows runs the native move loop itself, so the WebView may never
+      // receive pointerup. The command returning is what ends this gesture.
+      if (petDrag === drag) petDrag = null;
+      suppressPetClickUntil = performance.now() + 300;
+    }
+  })();
+});
+
+function finishPetPointer(cancel) {
+  if (!petDrag) return;
+  const moved = petDrag.moved;
+  petDrag = null;
+  if (!moved && !cancel) {
+    // A real click (rather than click-and-drag) pets the whale.
+    DeepySkin.react('tickle');
+    suppressPetClickUntil = performance.now() + 350;
+  }
+}
+window.addEventListener('pointerup', () => finishPetPointer(false));
+window.addEventListener('pointercancel', () => finishPetPointer(true));
 $('deepyWhale').addEventListener('click', (e) => {
-  if (!cfg || normalizeSkin(cfg.skin) !== 'deepy') return;
+  if (!isDeepy() || performance.now() < suppressPetClickUntil) return;
   e.stopPropagation();
   DeepySkin.react('tickle');
+});
+
+window.addEventListener('blur', () => {
+  if (!isDeepy()) return;
+  if (petDrag && petDrag.moved) {
+    // The native drag owns cleanup of its gesture and stage size.
+    resetPetHover();
+    return;
+  }
+  petDrag = null;
+  const wasHovered = petHovered;
+  resetPetHover();
+  if (wasHovered) {
+    petLeaveTimer = setTimeout(() => {
+      petLeaveTimer = null;
+      syncPetWindow();
+    }, PET_HIDE_DELAY_MS);
+  } else {
+    syncPetWindow();
+  }
 });
 
 // Native window drag, coordinated by the Rust controller (snap, hover and
@@ -1032,7 +1240,12 @@ $('minput').addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { e.preventDefault(); resolveModal(false); }
 });
 
-setInterval(() => { if (lastAt && !lastErr) $('fresh').textContent = freshText(); }, 10000);
+setInterval(() => {
+  if (!lastAt || lastErr) return;
+  const text = freshText();
+  $('fresh').textContent = text;
+  $('petFresh').textContent = text;
+}, 10000);
 
 listen('tray-refresh', () => refresh());
 listen('tray-open', () => openUsage());
@@ -1049,7 +1262,7 @@ listen('dock-collapse-request', async () => {
   try {
     cfg = await invoke('load_config');
     cfg.skin = normalizeSkin(cfg.skin);
-    applySkin(cfg.skin);
+    await applySkin(cfg.skin);
     document.body.style.opacity = String(cfg.opacity);
     try { cfg.autostart = await invoke('get_autostart'); } catch (_) {}
     try { applyDockState(await invoke('get_dock_state')); } catch (e) { console.warn(e); }

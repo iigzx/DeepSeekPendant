@@ -16,7 +16,8 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
 use dock::{
-    dock_to, get_cursor_viewport, get_dock_state, set_ui_blocked, start_dragging, undock, DockShared,
+    dock_to, get_cursor_viewport, get_dock_state, set_companion_mode, set_ui_blocked,
+    start_dragging, undock, DockShared,
 };
 
 const BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
@@ -355,6 +356,7 @@ pub fn run() {
             get_cursor_viewport,
             dock_to,
             undock,
+            set_companion_mode,
             set_ui_blocked,
             open_usage_page,
             set_autostart,

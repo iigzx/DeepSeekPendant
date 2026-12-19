@@ -14,6 +14,10 @@ pub const REVEAL_DIP: f64 = 32.0;
 pub const REVEAL_Y_TOLERANCE_DIP: f64 = 8.0;
 /// Compact window height; mirrors CARD_SIZES.collapsed.h in web/index.html.
 pub const COMPACT_HEIGHT_DIP: f64 = 74.0;
+/// Mirrors PET_SIZES in web/index.html. The companion stage is transparent;
+/// only its 56×40 DIP whale canvas is visible at rest.
+pub const COMPANION_REST_W_DIP: f64 = 64.0;
+pub const COMPANION_PEEK_W_DIP: f64 = 196.0;
 pub const HIDE_DELAY: Duration = Duration::from_millis(700);
 pub const ANIMATION_DURATION: Duration = Duration::from_millis(140);
 const TICK: Duration = Duration::from_millis(16);
@@ -106,6 +110,11 @@ struct Animation {
 #[derive(Debug, Clone)]
 struct DockState {
     phase: DockPhase,
+    /// Deepy is a persistent desktop companion, not a hideable card.
+    companion: bool,
+    /// For a floating companion which opens its bubble to the left, this is
+    /// the fixed physical right edge of the transparent stage.
+    companion_right: Option<i32>,
     edge: Option<DockEdge>,
     monitor: Option<MonitorInfo>,
     anchor_y: i32,
@@ -123,6 +132,8 @@ impl DockState {
     fn new() -> Self {
         Self {
             phase: DockPhase::Floating,
+            companion: false,
+            companion_right: None,
             edge: None,
             monitor: None,
             anchor_y: 0,
@@ -151,6 +162,8 @@ impl DockShared {
 #[serde(rename_all = "camelCase")]
 pub struct DockSnapshot {
     pub phase: &'static str,
+    pub companion: bool,
+    pub companion_grow_left: bool,
     pub edge: Option<DockEdge>,
     pub dragging: bool,
     pub ui_blocked: bool,
@@ -162,6 +175,8 @@ pub struct DockSnapshot {
 fn snapshot(s: &DockState) -> DockSnapshot {
     DockSnapshot {
         phase: s.phase.as_str(),
+        companion: s.companion,
+        companion_grow_left: companion_grows_left(s),
         edge: s.edge,
         dragging: s.dragging,
         ui_blocked: s.ui_blocked,
@@ -169,6 +184,27 @@ fn snapshot(s: &DockState) -> DockSnapshot {
         monitor_id: s.monitor.as_ref().map(|m| m.id.clone()),
         last_error: s.last_error.clone(),
     }
+}
+
+fn companion_grows_left(s: &DockState) -> bool {
+    if !s.companion || s.phase == DockPhase::DockedHidden {
+        return false;
+    }
+    match s.phase {
+        DockPhase::DockedShown => s.edge == Some(DockEdge::Right),
+        DockPhase::Floating => s.companion_right.is_some(),
+        DockPhase::DockedHidden => false,
+    }
+}
+
+/// Floating companions keep the whale still while the transparent stage grows
+/// for its bubble. Prefer opening to the right; near the right work-area edge
+/// open to the left when that is the roomier direction.
+fn floating_companion_opens_left(rect: Rect, work: Rect, scale: f64) -> bool {
+    let extra = px(COMPANION_PEEK_W_DIP, scale).saturating_sub(rect.w);
+    let right_gap = work.right().saturating_sub(rect.right());
+    let left_gap = rect.x.saturating_sub(work.x);
+    right_gap < extra && left_gap > right_gap
 }
 
 fn emit_state(app: &AppHandle, s: &DockState) {
@@ -536,6 +572,16 @@ pub fn initialize(app: &AppHandle, shared: &DockShared) {
         return;
     };
     let cfg = read_config();
+    let companion = cfg.skin == "deepy";
+    if companion {
+        // Deepy's persisted free position is the corner of its small stage,
+        // not of the classic 200 DIP card. Size first so clamping/migration
+        // below uses the geometry that will actually be shown.
+        let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+            width: COMPANION_REST_W_DIP,
+            height: COMPACT_HEIGHT_DIP,
+        }));
+    }
     log_event(&format!(
         "startup version={} config={}",
         env!("CARGO_PKG_VERSION"),
@@ -545,6 +591,8 @@ pub fn initialize(app: &AppHandle, shared: &DockShared) {
         Ok(g) => g,
         Err(_) => return,
     };
+    s.companion = companion;
+    s.companion_right = None;
     let rect = current_rect_or_default(&win, &s);
     if let Some(edge) = cfg.edge_dock.as_deref().and_then(DockEdge::parse) {
         let (monitor, matched) = resolve_monitor(&win, cfg.dock_monitor.as_deref());
@@ -554,21 +602,18 @@ pub fn initialize(app: &AppHandle, shared: &DockShared) {
         } else {
             default_anchor
         };
-        let target = hidden_position(
-            edge,
-            monitor.work,
-            rect.w,
-            rect.h,
-            anchor_y,
-            monitor.scale,
-        );
+        let target = if companion {
+            shown_position(edge, monitor.work, rect.w, rect.h, anchor_y, monitor.scale)
+        } else {
+            hidden_position(edge, monitor.work, rect.w, rect.h, anchor_y, monitor.scale)
+        };
         if let Err(e) = set_position(&win, target) {
             note_error(&mut s, format!("restore dock position failed: {e}"));
             let clamp = clamp_window_to_work(rect, monitor.work);
             let _ = set_position(&win, clamp);
             s.phase = DockPhase::Floating;
         } else {
-            s.phase = DockPhase::DockedHidden;
+            s.phase = if companion { DockPhase::DockedShown } else { DockPhase::DockedHidden };
             s.edge = Some(edge);
             s.anchor_y = clamp_y(anchor_y, rect.h, monitor.work);
         }
@@ -581,7 +626,33 @@ pub fn initialize(app: &AppHandle, shared: &DockShared) {
                 note_error(&mut s, format!("persist restored dock failed: {e}"));
             }
             log_event(&format!("restore hidden edge={}", edge.as_str()));
+        } else if companion {
+            if let Err(e) = persist_geometry(&s, None) {
+                note_error(&mut s, format!("persist companion dock failed: {e}"));
+            }
+            log_event(&format!("restore companion edge={}", edge.as_str()));
         }
+    } else if companion && cfg.float_x.is_none() && cfg.float_y.is_none() {
+        // A new Deepy has no classic geometry to inherit. Its home is resting
+        // at the right edge; dragging can later place it freely or dock left.
+        let monitor = monitor_for_window(&win);
+        let edge = DockEdge::Right;
+        let anchor_y = monitor.work.y + px(12.0, monitor.scale);
+        let target = shown_position(edge, monitor.work, rect.w, rect.h, anchor_y, monitor.scale);
+        if let Err(e) = set_position(&win, target) {
+            note_error(&mut s, format!("place companion failed: {e}"));
+        }
+        s.phase = DockPhase::DockedShown;
+        s.edge = Some(edge);
+        s.monitor = Some(monitor);
+        s.anchor_y = clamp_y(anchor_y, rect.h, monitor.work);
+        s.reveal_armed = true;
+        s.hide_since = None;
+        s.animation = None;
+        if let Err(e) = persist_geometry(&s, None) {
+            note_error(&mut s, format!("persist companion home failed: {e}"));
+        }
+        log_event("restore companion edge=right");
     } else {
         let monitor;
         let target;
@@ -633,8 +704,14 @@ pub fn initialize(app: &AppHandle, shared: &DockShared) {
         }
         s.phase = DockPhase::Floating;
         s.edge = None;
-        s.monitor = Some(monitor);
         s.anchor_y = target.y;
+        if companion {
+            let rest = Rect { x: target.x, y: target.y, w: rect.w, h: rect.h };
+            s.companion_right = if floating_companion_opens_left(rest, monitor.work, monitor.scale) {
+                Some(rest.right())
+            } else { None };
+        }
+        s.monitor = Some(monitor);
         s.reveal_armed = true;
         s.hide_since = None;
         s.animation = None;
@@ -732,7 +809,7 @@ fn tick(app: &AppHandle, win: &WebviewWindow, shared: &DockShared) {
             }
             s.monitor = Some(monitor.clone());
             let active = pointer_keeps_shown(cursor, rect, edge, monitor.work, monitor.scale);
-            if s.ui_blocked || active {
+            if s.ui_blocked || s.companion || active {
                 s.hide_since = None;
                 s.collapse_requested_at = None;
             } else if let Some(since) = s.hide_since {
@@ -839,6 +916,59 @@ fn finish_drag(
     cursor: Point,
 ) {
     let monitor = monitor_for_point(win, cursor);
+    if s.companion {
+        if let Some(edge) = snap_edge(rect, cursor, &monitor) {
+            let anchor_y = clamp_y(rect.y, rect.h, monitor.work);
+            let target = shown_position(
+                edge,
+                monitor.work,
+                rect.w,
+                rect.h,
+                anchor_y,
+                monitor.scale,
+            );
+            s.phase = DockPhase::DockedShown;
+            s.edge = Some(edge);
+            s.companion_right = None;
+            s.monitor = Some(monitor);
+            s.anchor_y = anchor_y;
+            s.reveal_armed = true;
+            s.hide_since = None;
+            s.collapse_requested_at = None;
+            s.animation = None;
+            if let Err(e) = set_position(win, target) {
+                note_error(s, format!("place companion at edge failed: {e}"));
+            }
+            if let Err(e) = persist_geometry(s, None) {
+                note_error(s, format!("persist companion dock failed: {e}"));
+            }
+            emit_state(app, s);
+            log_event(&format!("companion dock edge={} y={anchor_y}", edge.as_str()));
+        } else {
+            let target = clamp_window_to_work(rect, monitor.work);
+            s.phase = DockPhase::Floating;
+            s.edge = None;
+            let rest_rect = Rect { x: target.x, y: target.y, w: rect.w, h: rect.h };
+            s.companion_right = if floating_companion_opens_left(rest_rect, monitor.work, monitor.scale) {
+                Some(rest_rect.right())
+            } else { None };
+            s.monitor = Some(monitor);
+            s.anchor_y = target.y;
+            s.reveal_armed = true;
+            s.hide_since = None;
+            s.collapse_requested_at = None;
+            s.animation = None;
+            if let Err(e) = set_position(win, target) {
+                note_error(s, format!("place floating companion after drag: {e}"));
+            }
+            if let Err(e) = persist_geometry(s, Some(target)) {
+                note_error(s, format!("persist floating companion failed: {e}"));
+            }
+            emit_state(app, s);
+            log_event(&format!("companion float x={} y={}", target.x, target.y));
+        }
+        return;
+    }
     if let Some(edge) = snap_edge(rect, cursor, &monitor) {
         let anchor_y = clamp_y(rect.y, rect.h, monitor.work);
         let target = hidden_position(
@@ -898,32 +1028,46 @@ pub fn reanchor_after_resize(
     if s.tray_hidden || s.dragging {
         return Ok(());
     }
-    let Some(edge) = s.edge else {
-        return Ok(());
-    };
     let rect = window_rect(win)?;
     let (monitor, _) = resolve_monitor(win, s.monitor.as_ref().map(|m| m.id.as_str()));
     let target = match s.phase {
-        DockPhase::DockedShown => shown_position(
-            edge,
-            monitor.work,
-            rect.w,
-            rect.h,
-            s.anchor_y,
-            monitor.scale,
-        ),
-        DockPhase::DockedHidden => hidden_position(
-            edge,
-            monitor.work,
-            rect.w,
-            rect.h,
-            s.anchor_y,
-            monitor.scale,
-        ),
+        DockPhase::DockedShown => {
+            let Some(edge) = s.edge else { return Ok(()); };
+            shown_position(
+                edge,
+                monitor.work,
+                rect.w,
+                rect.h,
+                s.anchor_y,
+                monitor.scale,
+            )
+        }
+        DockPhase::DockedHidden => {
+            let Some(edge) = s.edge else { return Ok(()); };
+            hidden_position(
+                edge,
+                monitor.work,
+                rect.w,
+                rect.h,
+                s.anchor_y,
+                monitor.scale,
+            )
+        }
         DockPhase::Floating => {
             // The card keeps its top-left corner when it grows, except near the
             // right/bottom work-area edges where a modal or menu would clip.
-            let target = clamp_window_to_work(rect, monitor.work);
+            let mut free = rect;
+            if s.companion {
+                if let Some(right) = s.companion_right {
+                    // Right-side floating Deepy: keep its whale still while
+                    // the transparent stage grows/shrinks leftward.
+                    free.x = right.saturating_sub(rect.w);
+                }
+            }
+            let target = clamp_window_to_work(free, monitor.work);
+            if s.companion && s.companion_right.is_some() {
+                s.companion_right = Some(target.x.saturating_add(rect.w));
+            }
             s.monitor = Some(monitor);
             s.anchor_y = target.y;
             s.animation = None;
@@ -1021,6 +1165,9 @@ pub async fn dock_to(
     );
     s.phase = DockPhase::DockedShown;
     s.edge = Some(edge);
+    if s.companion {
+        s.companion_right = None;
+    }
     s.monitor = Some(monitor);
     s.anchor_y = anchor_y;
     s.dragging = false;
@@ -1077,8 +1224,21 @@ pub async fn undock(app: AppHandle, dock: State<'_, DockShared>) -> Result<(), S
     );
     s.phase = DockPhase::Floating;
     s.edge = None;
-    s.monitor = Some(monitor);
     s.anchor_y = target.y;
+    if s.companion {
+        let rest = Rect {
+            x: target.x,
+            y: target.y,
+            w: rect.w,
+            h: rect.h,
+        };
+        s.companion_right = if floating_companion_opens_left(rest, monitor.work, monitor.scale) {
+            Some(rest.right())
+        } else {
+            None
+        };
+    }
+    s.monitor = Some(monitor);
     s.dragging = false;
     s.tray_hidden = false;
     s.reveal_armed = true;
@@ -1094,6 +1254,104 @@ pub async fn undock(app: AppHandle, dock: State<'_, DockShared>) -> Result<(), S
     }
     emit_state(&app, &s);
     log_event(&format!("manual undock x={} y={}", target.x, target.y));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_companion_mode(
+    app: AppHandle,
+    dock: State<'_, DockShared>,
+    enabled: bool,
+) -> Result<(), String> {
+    let win = app.get_webview_window("main").ok_or("main window missing")?;
+    let mut s = dock
+        .0
+        .lock()
+        .map_err(|_| "dock state lock poisoned".to_string())?;
+    if !enabled {
+        if s.companion {
+            s.companion = false;
+            s.companion_right = None;
+            s.reveal_armed = true;
+            s.hide_since = None;
+            s.animation = None;
+            emit_state(&app, &s);
+            log_event("companion disabled");
+        }
+        return Ok(());
+    }
+    if s.companion {
+        return Ok(());
+    }
+
+    // Switching from the classic card to its companion skin. Keep an existing
+    // dock side; a card floating right next to an edge naturally snaps there.
+    let actual = window_rect(&win)?;
+    let monitor = monitor_for_window(&win);
+    let rest_rect = Rect {
+        x: actual.x,
+        y: actual.y,
+        w: px(COMPANION_REST_W_DIP, monitor.scale).max(1),
+        h: actual.h,
+    };
+    let edge = match s.phase {
+        DockPhase::DockedHidden | DockPhase::DockedShown => s.edge,
+        DockPhase::Floating => {
+            let probe = Rect { x: rest_rect.x, y: rest_rect.y, w: actual.w, h: actual.h };
+            snap_edge(probe, cursor_point(&win).unwrap_or(Point::default()), &monitor)
+        }
+    };
+    s.companion = true;
+    s.companion_right = None;
+    s.dragging = false;
+    s.hide_since = None;
+    s.collapse_requested_at = None;
+    s.animation = None;
+    s.reveal_armed = true;
+    s.tray_hidden = false;
+    let _ = win.show();
+
+    if let Some(edge) = edge {
+        let anchor_y = clamp_y(actual.y, actual.h, monitor.work);
+        let target = shown_position(
+            edge,
+            monitor.work,
+            actual.w,
+            actual.h,
+            anchor_y,
+            monitor.scale,
+        );
+        s.phase = DockPhase::DockedShown;
+        s.edge = Some(edge);
+        s.monitor = Some(monitor);
+        s.anchor_y = clamp_y(anchor_y, actual.h, monitor.work);
+        if let Err(e) = set_position(&win, target) {
+            note_error(&mut s, format!("place companion on enable: {e}"));
+        }
+        if let Err(e) = persist_geometry(&s, None) {
+            note_error(&mut s, format!("persist companion dock on enable: {e}"));
+        }
+        emit_state(&app, &s);
+        log_event(&format!("companion enable dock edge={}", edge.as_str()));
+    } else {
+        let target = clamp_window_to_work(actual, monitor.work);
+        s.phase = DockPhase::Floating;
+        s.edge = None;
+        s.anchor_y = target.y;
+        let rest = Rect { x: target.x, y: target.y, w: rest_rect.w, h: actual.h };
+        s.companion_right = if floating_companion_opens_left(rest, monitor.work, monitor.scale) {
+            Some(rest.right())
+        } else { None };
+        s.monitor = Some(monitor);
+        if let Err(e) = set_position(&win, target) {
+            note_error(&mut s, format!("place floating companion on enable: {e}"));
+        }
+        if let Err(e) = persist_geometry(&s, Some(target)) {
+            note_error(&mut s, format!("persist floating companion on enable: {e}"));
+        }
+        emit_state(&app, &s);
+        log_event(&format!("companion enable float x={} y={}", target.x, target.y));
+    }
     Ok(())
 }
 
@@ -1434,5 +1692,56 @@ mod tests {
         assert!(exceeds_compact_height(196, 1.0));
         assert!(!exceeds_compact_height(148, 2.0));
         assert!(exceeds_compact_height(392, 2.0));
+    }
+
+    #[test]
+    fn companion_bubble_grows_toward_free_space_without_moving_whale_anchor() {
+        let m = mon(0, 0, 2560, 1600, 1.5);
+        let rest_w = px(COMPANION_REST_W_DIP, m.scale);
+        let peek_w = px(COMPANION_PEEK_W_DIP, m.scale);
+        let height = px(COMPACT_HEIGHT_DIP, m.scale);
+
+        // Docked right: both states keep the physical right edge fixed, so
+        // CSS `right: 2px` leaves the whale at the same screen position.
+        let rest = shown_position(DockEdge::Right, m.work, rest_w, height, 254, m.scale);
+        let peek = shown_position(DockEdge::Right, m.work, peek_w, height, 254, m.scale);
+        assert_eq!((rest_w, peek_w, height), (96, 294, 111));
+        assert_eq!(rest.x, 2455);
+        assert_eq!(peek.x, 2257);
+        assert_eq!(rest.x + rest_w, peek.x + peek_w);
+
+        // Docked left: both states keep the left edge fixed, and CSS uses its
+        // default `left: 2px` anchor.
+        let rest = shown_position(DockEdge::Left, m.work, rest_w, height, 254, m.scale);
+        let peek = shown_position(DockEdge::Left, m.work, peek_w, height, 254, m.scale);
+        assert_eq!(rest.x, peek.x);
+
+        // A floating whale opens right except when the right work-area gap
+        // cannot hold the growth and the left gap is roomier.
+        let near_right = Rect { x: 2400, y: 254, w: rest_w, h: height };
+        assert!(floating_companion_opens_left(near_right, m.work, m.scale));
+        let roomy = Rect { x: 1800, y: 254, w: rest_w, h: height };
+        assert!(!floating_companion_opens_left(roomy, m.work, m.scale));
+        let near_left = Rect { x: 10, y: 254, w: rest_w, h: height };
+        assert!(!floating_companion_opens_left(near_left, m.work, m.scale));
+    }
+
+    #[test]
+    fn companion_growth_direction_is_derived_from_native_phase() {
+        let mut s = DockState::new();
+        assert!(!companion_grows_left(&s));
+        s.companion = true;
+        s.phase = DockPhase::DockedShown;
+        s.edge = Some(DockEdge::Right);
+        assert!(companion_grows_left(&s));
+        s.edge = Some(DockEdge::Left);
+        assert!(!companion_grows_left(&s));
+        s.phase = DockPhase::Floating;
+        s.edge = None;
+        assert!(!companion_grows_left(&s));
+        s.companion_right = Some(2551);
+        assert!(companion_grows_left(&s));
+        s.phase = DockPhase::DockedHidden;
+        assert!(!companion_grows_left(&s));
     }
 }
