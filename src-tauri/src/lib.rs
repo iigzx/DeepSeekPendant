@@ -31,6 +31,8 @@ static LOG_LOCK: Mutex<()> = Mutex::new(());
 pub struct AppConfig {
     pub api_key: String,
     pub refresh_minutes: u64,
+    #[serde(default = "default_skin")]
+    pub skin: String,
     // Legacy fields: logical pixels written by builds before the dock controller.
     #[serde(default)]
     pub x: Option<f64>,
@@ -56,6 +58,7 @@ impl Default for AppConfig {
         Self {
             api_key: String::new(),
             refresh_minutes: 5,
+            skin: default_skin(),
             x: None,
             y: None,
             float_x: None,
@@ -66,6 +69,17 @@ impl Default for AppConfig {
             dock_monitor: None,
             dock_y: None,
         }
+    }
+}
+
+fn default_skin() -> String {
+    "deepseek".to_string()
+}
+
+fn normalize_skin(skin: &str) -> String {
+    match skin {
+        "deepy" => "deepy".to_string(),
+        _ => default_skin(),
     }
 }
 
@@ -157,6 +171,7 @@ fn read_config_inner() -> AppConfig {
             if cfg.refresh_minutes == 0 {
                 cfg.refresh_minutes = 5;
             }
+            cfg.skin = normalize_skin(&cfg.skin);
             if !matches!(cfg.edge_dock.as_deref(), Some("left") | Some("right")) {
                 cfg.edge_dock = None;
                 cfg.dock_monitor = None;
@@ -185,6 +200,7 @@ where
     if cfg.refresh_minutes == 0 {
         cfg.refresh_minutes = 5;
     }
+    cfg.skin = normalize_skin(&cfg.skin);
     write_config_inner(&cfg)?;
     Ok(cfg)
 }
@@ -195,6 +211,7 @@ fn merge_ui_config(stored: &mut AppConfig, incoming: &AppConfig) {
     stored.refresh_minutes = incoming.refresh_minutes.clamp(1, 1440);
     stored.opacity = incoming.opacity.clamp(0.3, 1.0);
     stored.autostart = incoming.autostart;
+    stored.skin = normalize_skin(&incoming.skin);
 }
 
 pub(crate) fn log_event(message: &str) {
@@ -430,6 +447,7 @@ mod tests {
         let cfg: AppConfig = serde_json::from_str(old).unwrap();
         assert_eq!(cfg.edge_dock.as_deref(), Some("right"));
         assert_eq!(cfg.refresh_minutes, 3);
+        assert_eq!(cfg.skin, "deepseek");
         assert_eq!(cfg.float_x, None);
         assert_eq!(cfg.dock_monitor, None);
         assert_eq!(cfg.dock_y, None);
@@ -440,6 +458,7 @@ mod tests {
         let mut stored = AppConfig {
             api_key: "old".to_string(),
             refresh_minutes: 3,
+            skin: "deepseek".to_string(),
             x: None,
             y: None,
             float_x: None,
@@ -453,6 +472,7 @@ mod tests {
         let incoming = AppConfig {
             api_key: "new-key".to_string(),
             refresh_minutes: 0,
+            skin: "deepy".to_string(),
             x: Some(10.0),
             y: Some(20.0),
             float_x: Some(999),
@@ -468,10 +488,19 @@ mod tests {
         assert_eq!(stored.refresh_minutes, 1);
         assert_eq!(stored.opacity, 0.5);
         assert!(stored.autostart);
+        assert_eq!(stored.skin, "deepy");
         assert_eq!(stored.edge_dock.as_deref(), Some("right"));
         assert_eq!(stored.dock_monitor.as_deref(), Some("monitor-A"));
         assert_eq!(stored.dock_y, Some(321));
         assert_eq!(stored.float_x, None);
         assert_eq!(stored.x, None);
+    }
+
+    #[test]
+    fn unknown_skin_falls_back_to_classic() {
+        assert_eq!(normalize_skin("deepseek"), "deepseek");
+        assert_eq!(normalize_skin("deepy"), "deepy");
+        assert_eq!(normalize_skin("../../other"), "deepseek");
+        assert_eq!(normalize_skin(""), "deepseek");
     }
 }

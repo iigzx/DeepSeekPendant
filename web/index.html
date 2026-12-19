@@ -170,7 +170,121 @@
   .ctx div[data-cmd="autostart"].failed .ctx-toggle-mark {
     border-color: #ff8a80; color: #ff8a80;
   }
+  .ctx .ctx-caption {
+    padding: 4px 8px 2px; color: var(--muted); font-size: 9.5px;
+    letter-spacing: .55px; cursor: default; white-space: nowrap;
+  }
+  .ctx .ctx-caption:hover { background: transparent; color: var(--muted); }
+  .ctx .ctx-choice {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .ctx-choice-label { display: inline-flex; align-items: center; gap: 6px; }
+  .ctx-swatch {
+    width: 8px; height: 8px; border-radius: 50%; flex: none;
+    border: 1px solid rgba(255, 255, 255, .16);
+  }
+  .swatch-classic { background: radial-gradient(circle at 32% 32%, #91a7ff 0 18%, #4d6bfe 22% 100%); }
+  .swatch-deepy { background: linear-gradient(135deg, #7fdbff 0%, #4e6fff 49%, #142660 50%, #142660 100%); }
+  .ctx-choice-mark {
+    width: 14px; height: 14px; flex: none; display: inline-grid; place-items: center;
+    color: transparent; font-size: 10px; font-weight: 700; line-height: 1;
+  }
+  .ctx .ctx-choice.selected { color: #fff; }
+  .ctx .ctx-choice.selected .ctx-choice-mark { color: #a9d8ff; }
   .ctx hr { border: 0; border-top: 1px solid var(--line); margin: 3px 2px; }
+
+  /* Deepy ocean skin. Only paint, typography and the companion canvas change;
+     every card/menu/window rectangle stays owned by the existing geometry. */
+  body[data-skin="deepy"] {
+    --blue: #4e6fff;
+    --blue-soft: rgba(103, 150, 255, .2);
+    --text: #f4f8ff;
+    --muted: #9bb2d9;
+    --line: rgba(137, 180, 255, .16);
+  }
+  body[data-skin="deepy"] .card {
+    background:
+      radial-gradient(115% 95% at 94% 27%, rgba(82, 137, 255, .30) 0%, rgba(82, 137, 255, 0) 57%),
+      linear-gradient(150deg, rgba(17, 39, 84, .97) 0%, rgba(10, 25, 58, .98) 55%, rgba(10, 21, 49, .985) 100%);
+    border-color: rgba(131, 177, 255, .27);
+    border-radius: 15px;
+    box-shadow: inset 0 1px 0 rgba(179, 215, 255, .08);
+  }
+  body[data-skin="deepy"].docked .card { border-color: rgba(131, 177, 255, .27); }
+  body[data-skin="deepy"] .head { position: relative; z-index: 4; gap: 6px; }
+  body[data-skin="deepy"] .dot {
+    background: linear-gradient(135deg, #8ee7ff 10%, #4e8dff 72%);
+    box-shadow: 0 0 0 2px rgba(106, 188, 255, .12), 0 0 8px rgba(88, 167, 255, .55);
+  }
+  body[data-skin="deepy"] .brand {
+    color: #cfe4ff; letter-spacing: 1.25px; text-shadow: 0 1px 0 rgba(4, 12, 28, .35);
+  }
+  body[data-skin="deepy"] .grip { margin-left: 3px; color: rgba(164, 196, 244, .62); }
+  /* A flex item can carry z-index without becoming the containing block for
+     the freshness label, which belongs beside the brand on the header row. */
+  body[data-skin="deepy"] .main { z-index: 4; pointer-events: none; }
+  body[data-skin="deepy"] .amount {
+    color: #f5f9ff; letter-spacing: -.5px;
+    text-shadow: 0 1px 0 rgba(3, 11, 27, .32); pointer-events: auto;
+  }
+  body[data-skin="deepy"] .fresh {
+    position: absolute; top: 3.5px; right: 8px; z-index: 5;
+    max-width: 88px; padding: 1px 5px; color: #a9c7f2; font-size: 9.5px; line-height: 11px;
+    letter-spacing: .1px; pointer-events: auto; border-radius: 999px;
+    border: 1px solid rgba(137, 180, 255, .12); background: rgba(8, 23, 54, .72);
+  }
+  body[data-skin="deepy"] .fresh.err { color: #ff9ba7; border-color: rgba(255, 138, 154, .22); }
+  .deepy-art { display: none; }
+  body[data-skin="deepy"] .deepy-art {
+    display: block; position: absolute; top: 2px; right: 0; z-index: 3;
+    width: 84px; height: 60px; image-rendering: pixelated;
+    cursor: pointer; outline: none;
+  }
+  body[data-skin="deepy"] .detail { position: relative; z-index: 4; }
+  body[data-skin="deepy"] .divider {
+    background: linear-gradient(90deg, rgba(129, 179, 255, .27), rgba(129, 179, 255, .07));
+  }
+  body[data-skin="deepy"] .row b { color: #edf6ff; }
+  body[data-skin="deepy"] .int input {
+    border-color: rgba(128, 177, 255, .23); border-radius: 6px;
+    background: rgba(99, 151, 255, .10); color: #f1f8ff;
+  }
+  body[data-skin="deepy"] .int input:focus {
+    border-color: #75baff; background: rgba(99, 151, 255, .17);
+  }
+  body[data-skin="deepy"] button {
+    border-color: rgba(128, 177, 255, .22); border-radius: 7px;
+    background: rgba(105, 153, 255, .09); color: #d9e8ff; font-weight: 500;
+  }
+  body[data-skin="deepy"] button:hover {
+    border-color: rgba(143, 194, 255, .34); background: rgba(105, 153, 255, .17);
+  }
+  body[data-skin="deepy"] button.primary {
+    border-color: #78a0ff; color: #fff;
+    background: linear-gradient(180deg, #6c97ff 0%, #4e78ff 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 2px 5px rgba(3, 12, 35, .28);
+  }
+  body[data-skin="deepy"] button.primary:hover { filter: brightness(1.08); }
+  body[data-skin="deepy"] .dock-rail {
+    background: linear-gradient(180deg, #5f9bff 0%, #4e6fff 52%, #3d72f6 100%);
+  }
+  body[data-skin="deepy"] .dock-rail::before { background: rgba(244, 251, 255, .94); }
+  body[data-skin="deepy"] .ctx {
+    background: rgba(11, 27, 59, .985); border-color: rgba(128, 177, 255, .24);
+    box-shadow: 0 10px 28px rgba(1, 7, 24, .62);
+  }
+  body[data-skin="deepy"] .ctx div { color: #dceaff; }
+  body[data-skin="deepy"] .ctx div:hover { background: rgba(102, 153, 255, .19); color: #fff; }
+  body[data-skin="deepy"] .ctx .ctx-caption,
+  body[data-skin="deepy"] .ctx .ctx-caption:hover { background: transparent; color: var(--muted); }
+  body[data-skin="deepy"] .ctx hr { border-top-color: rgba(128, 177, 255, .16); }
+  body[data-skin="deepy"] .ctx-toggle-mark { border-color: rgba(161, 196, 255, .34); }
+  body[data-skin="deepy"] .modal { background: rgba(5, 14, 35, .83); border-radius: 15px; }
+  body[data-skin="deepy"] .mbox input {
+    border-color: rgba(128, 177, 255, .25); background: rgba(99, 151, 255, .10);
+    color: #f1f8ff;
+  }
+  body[data-skin="deepy"] .mbox input:focus { border-color: #75baff; }
 </style>
 </head>
 <body>
@@ -180,6 +294,7 @@
     <div class="head" id="head">
       <span class="dot"></span><span class="brand">DeepSeek</span><span class="grip">⋮⋮</span>
     </div>
+    <canvas id="deepyWhale" class="deepy-art" width="42" height="30" role="img" aria-label="Deepy 小鲸鱼，点一下摸摸它" title="Deepy · 点一下摸摸它"></canvas>
     <div class="main" id="main">
       <div class="amount" id="amount">¥ —</div>
       <div class="fresh" id="fresh">加载中…</div>
@@ -222,6 +337,15 @@
       <span class="ctx-toggle-state"><span class="ctx-toggle-mark" id="autostartMark" aria-hidden="true"></span><span id="autostartStatus" aria-live="polite">读取中</span></span>
     </div>
     <div data-cmd="opacity">透明度…</div>
+    <hr />
+    <div class="ctx-caption" aria-hidden="true">外观皮肤</div>
+    <div data-cmd="skin-deepseek" data-skin-option="deepseek" class="ctx-choice" role="menuitemradio" aria-checked="true">
+      <span class="ctx-choice-label"><i class="ctx-swatch swatch-classic" aria-hidden="true"></i>经典深色</span><span class="ctx-choice-mark" aria-hidden="true">✓</span>
+    </div>
+    <div data-cmd="skin-deepy" data-skin-option="deepy" class="ctx-choice" role="menuitemradio" aria-checked="false">
+      <span class="ctx-choice-label"><i class="ctx-swatch swatch-deepy" aria-hidden="true"></i>Deepy 小鲸鱼</span><span class="ctx-choice-mark" aria-hidden="true">✓</span>
+    </div>
+    <hr />
     <div data-cmd="dock-left">贴左边缘</div>
     <div data-cmd="dock-right">贴右边缘</div>
     <div data-cmd="undock">取消贴边</div>
@@ -229,6 +353,7 @@
     <div data-cmd="quit">退出</div>
   </div>
 
+<script src="deepy-sprites.js"></script>
 <script>
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -267,6 +392,135 @@ let autostartErrorTimer = null;
 let uiLockWanted = false;
 let uiLockSent = false;
 let uiLockBusy = false;
+
+const SKINS = Object.freeze({
+  deepseek: { label: '经典深色' },
+  deepy: { label: 'Deepy 小鲸鱼' },
+});
+
+// The companion is deliberately self-contained: one 42×30 canvas, upstream
+// frame timings and no extra timers touching docking, config or the DOM tree.
+const DeepySkin = (() => {
+  const sheet = window.DEEPY_SPRITES;
+  const canvas = $('deepyWhale');
+  const paint = canvas ? canvas.getContext('2d') : null;
+  let enabled = false;
+  let generation = 0;
+  let frameTimer = null;
+  let idleLoops = 0;
+
+  function stop() {
+    generation += 1;
+    if (frameTimer !== null) { clearTimeout(frameTimer); frameTimer = null; }
+  }
+
+  function draw(frame) {
+    if (!paint || !sheet) return;
+    paint.clearRect(0, 0, sheet.width, sheet.height);
+    for (let y = 1; y < frame.length; y++) {
+      const row = frame[y] || '';
+      for (let x = 0; x < row.length; x++) {
+        const ch = row[x];
+        if (ch === '.') continue;
+        paint.fillStyle = sheet.palette[ch] || '#ff00ff';
+        paint.fillRect(x, y - 1, 1, 1);
+      }
+    }
+  }
+
+  function play(key, options) {
+    if (!enabled || !paint || !sheet) return;
+    const opts = options || {};
+    const frames = sheet.animations[key] || sheet.animations.idle;
+    if (!frames || !frames.length) return;
+    const looping = !!opts.loop;
+    const after = opts.after || 'idle';
+    stop();
+    const run = generation;
+    let index = 0;
+
+    function next() {
+      if (!enabled || run !== generation) return;
+      const frame = frames[index];
+      draw(frame);
+      index += 1;
+      frameTimer = setTimeout(() => {
+        if (!enabled || run !== generation) return;
+        if (index < frames.length) { next(); return; }
+        if (!looping) {
+          if (key === 'idle-spout') play('idle');
+          else play(after);
+          return;
+        }
+        if (key === 'idle') {
+          idleLoops += 1;
+          if (idleLoops >= 3) {
+            idleLoops = 0;
+            play('idle-spout');
+            return;
+          }
+        }
+        index = 0;
+        next();
+      }, Math.max(16, frame[0] || 100));
+    }
+    next();
+  }
+
+  function setEnabled(next) {
+    if (next === enabled) return;
+    enabled = !!next;
+    stop();
+    if (enabled) { idleLoops = 0; play('idle', { loop: true }); }
+    else if (paint && sheet) paint.clearRect(0, 0, sheet.width, sheet.height);
+  }
+
+  return {
+    setEnabled,
+    react(name, options) {
+      if (!enabled || !sheet || !sheet.animations[name]) return;
+      play(name, options);
+    },
+    busy() { if (enabled) play('thinking', { loop: true }); },
+    rest() { if (enabled) play('idle', { loop: true }); },
+  };
+})();
+
+function normalizeSkin(id) {
+  return Object.prototype.hasOwnProperty.call(SKINS, id) ? id : 'deepseek';
+}
+
+function renderSkinChoices() {
+  if (!cfg) return;
+  const current = normalizeSkin(cfg.skin);
+  document.querySelectorAll('[data-skin-option]').forEach((row) => {
+    const on = row.dataset.skinOption === current;
+    row.classList.toggle('selected', on);
+    row.setAttribute('aria-checked', String(on));
+    const mark = row.querySelector('.ctx-choice-mark');
+    if (mark) mark.textContent = on ? '✓' : '';
+  });
+}
+
+function applySkin(id) {
+  const skin = normalizeSkin(id);
+  document.body.dataset.skin = skin;
+  renderSkinChoices();
+  DeepySkin.setEnabled(skin === 'deepy');
+}
+
+async function setSkin(id) {
+  if (!cfg) return;
+  const old = normalizeSkin(cfg.skin);
+  const next = normalizeSkin(id);
+  if (next === old) { applySkin(next); return; }
+  cfg.skin = next;
+  applySkin(next);
+  if (!(await persist())) {
+    cfg.skin = old;
+    applySkin(old);
+  }
+}
 
 function fmt(s) {
   const n = Number(s);
@@ -370,13 +624,16 @@ async function refresh() {
   if (!cfg) return;
   if (!cfg.apiKey) { askKey(); return; }
   $('fresh').textContent = '刷新中…';
+  DeepySkin.busy();
   try {
     const r = await invoke('get_balance', { apiKey: cfg.apiKey });
     balance = r; lastAt = Date.now(); lastErr = '';
     render();
+    DeepySkin.react('happy');
   } catch (e) {
     lastErr = String((e && e.message) || e || '未知错误');
     render();
+    DeepySkin.react('error');
   }
 }
 
@@ -663,6 +920,8 @@ async function handleCommand(cmd) {
     else { cfg.apiKey = oldKey; render(); }
   } else if (cmd === 'autostart') {
     await toggleAutostart();
+  } else if (cmd === 'skin-deepseek' || cmd === 'skin-deepy') {
+    await setSkin(cmd.slice(5));
   } else if (cmd === 'opacity') {
     ask('透明度', '输入 30–100。100 为完全不透明。', String(Math.round(cfg.opacity * 100)), '100', async (v) => {
       const old = cfg.opacity;
@@ -726,6 +985,11 @@ $('ctx').addEventListener('click', async (e) => {
 // ---- Card interactions ---------------------------------------------------
 
 $('main').addEventListener('click', toggleExpand);
+$('deepyWhale').addEventListener('click', (e) => {
+  if (!cfg || normalizeSkin(cfg.skin) !== 'deepy') return;
+  e.stopPropagation();
+  DeepySkin.react('tickle');
+});
 
 // Native window drag, coordinated by the Rust controller (snap, hover and
 // auto-hide are driven there; the webview no longer polls the pointer).
@@ -735,8 +999,10 @@ $('head').addEventListener('mousedown', async (e) => {
   if (e.button !== 0 || modalOpen || ctxOpen) return;
   try {
     if (expanded && !(await setExpanded(false))) return;
+    DeepySkin.react('drag', { loop: true });
     await invoke('start_dragging');
-  } catch (err) { console.warn('拖动失败', err); }
+    DeepySkin.rest();
+  } catch (err) { DeepySkin.rest(); console.warn('拖动失败', err); }
 });
 
 document.querySelectorAll('[data-act]').forEach((btn) => {
@@ -782,6 +1048,8 @@ listen('dock-collapse-request', async () => {
 (async function init() {
   try {
     cfg = await invoke('load_config');
+    cfg.skin = normalizeSkin(cfg.skin);
+    applySkin(cfg.skin);
     document.body.style.opacity = String(cfg.opacity);
     try { cfg.autostart = await invoke('get_autostart'); } catch (_) {}
     try { applyDockState(await invoke('get_dock_state')); } catch (e) { console.warn(e); }
