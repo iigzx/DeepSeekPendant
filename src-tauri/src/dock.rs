@@ -18,6 +18,11 @@ pub const COMPACT_HEIGHT_DIP: f64 = 74.0;
 /// only its 56×40 DIP whale canvas is visible at rest.
 pub const COMPANION_REST_W_DIP: f64 = 64.0;
 pub const COMPANION_PEEK_W_DIP: f64 = 196.0;
+/// The visible whale hit box inside the transparent stage, matching
+/// `.deepy-pet` (56×40 DIP, 2 DIP from the whale's fixed horizontal edge).
+pub const COMPANION_WHALE_W_DIP: f64 = 56.0;
+pub const COMPANION_WHALE_H_DIP: f64 = 40.0;
+pub const COMPANION_WHALE_INSET_DIP: f64 = 2.0;
 pub const HIDE_DELAY: Duration = Duration::from_millis(700);
 pub const ANIMATION_DURATION: Duration = Duration::from_millis(140);
 const TICK: Duration = Duration::from_millis(16);
@@ -115,6 +120,9 @@ struct DockState {
     /// For a floating companion which opens its bubble to the left, this is
     /// the fixed physical right edge of the transparent stage.
     companion_right: Option<i32>,
+    /// Native hover state for the companion. DOM pointerenter/leave events are
+    /// not reliable while the window itself is being resized and re-anchored.
+    companion_hovered: bool,
     edge: Option<DockEdge>,
     monitor: Option<MonitorInfo>,
     anchor_y: i32,
@@ -134,6 +142,7 @@ impl DockState {
             phase: DockPhase::Floating,
             companion: false,
             companion_right: None,
+            companion_hovered: false,
             edge: None,
             monitor: None,
             anchor_y: 0,
@@ -164,6 +173,7 @@ pub struct DockSnapshot {
     pub phase: &'static str,
     pub companion: bool,
     pub companion_grow_left: bool,
+    pub companion_hovered: bool,
     pub edge: Option<DockEdge>,
     pub dragging: bool,
     pub ui_blocked: bool,
@@ -177,6 +187,7 @@ fn snapshot(s: &DockState) -> DockSnapshot {
         phase: s.phase.as_str(),
         companion: s.companion,
         companion_grow_left: companion_grows_left(s),
+        companion_hovered: s.companion_hovered,
         edge: s.edge,
         dragging: s.dragging,
         ui_blocked: s.ui_blocked,
@@ -194,6 +205,63 @@ fn companion_grows_left(s: &DockState) -> bool {
         DockPhase::DockedShown => s.edge == Some(DockEdge::Right),
         DockPhase::Floating => s.companion_right.is_some(),
         DockPhase::DockedHidden => false,
+    }
+}
+
+/// Screen-space hit box of the whale, derived from its fixed anchor rather
+/// than the transient width/position of the transparent stage. Windows emits
+/// WM_SIZE/WM_MOVE while a stage is growing; CUA and DOM pointerleave events
+/// during that interval must never be allowed to feed back into hover state.
+fn companion_hit_rect(s: &DockState, rect: Rect, work: Rect, scale: f64) -> Rect {
+    let w = px(COMPANION_WHALE_W_DIP, scale);
+    let h = px(COMPANION_WHALE_H_DIP, scale);
+    let inset = px(COMPANION_WHALE_INSET_DIP, scale);
+    let x = if companion_grows_left(s) {
+        // A right-docked stage is pinned GAP_DIP inside the work-area edge
+        // (the bubble grows leftward inside that same shown rect); a floating
+        // one opening leftward is pinned to its saved physical right edge.
+        let right = if s.phase == DockPhase::Floating {
+            s.companion_right.unwrap_or_else(|| rect.right())
+        } else {
+            work.right().saturating_sub(px(GAP_DIP, scale))
+        };
+        right.saturating_sub(w).saturating_sub(inset)
+    } else if s.phase == DockPhase::Floating {
+        // Floating stages opening rightward keep their left edge while the
+        // transparent space grows to the right.
+        rect.x.saturating_add(inset)
+    } else {
+        // A left-docked stage is pinned GAP_DIP inside the work-area edge.
+        work.x.saturating_add(px(GAP_DIP, scale)).saturating_add(inset)
+    };
+    Rect {
+        x,
+        y: rect.bottom().saturating_sub(h),
+        w,
+        h,
+    }
+}
+
+/// The native tick is the single source of hover truth for Deepy. Events fire
+/// only on real transitions, so moving/resizing the stage cannot retrigger the
+/// frontend's horizontal bubble layout.
+fn update_companion_hover(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    s: &mut DockState,
+    cursor: Point,
+) {
+    if !s.companion || s.dragging {
+        return;
+    }
+    let Ok(rect) = window_rect(win) else { return };
+    let (monitor, _) = resolve_monitor(win, s.monitor.as_ref().map(|m| m.id.as_str()));
+    s.monitor = Some(monitor.clone());
+    let hit = companion_hit_rect(s, rect, monitor.work, monitor.scale);
+    let hovered = hit.contains(cursor);
+    if hovered != s.companion_hovered {
+        s.companion_hovered = hovered;
+        let _ = app.emit("companion-hover", hovered);
     }
 }
 
@@ -777,6 +845,8 @@ fn tick(app: &AppHandle, win: &WebviewWindow, shared: &DockShared) {
         return;
     }
 
+    update_companion_hover(app, win, &mut s, cursor);
+
     match s.phase {
         DockPhase::Floating => {}
         DockPhase::DockedShown => {
@@ -917,6 +987,10 @@ fn finish_drag(
 ) {
     let monitor = monitor_for_point(win, cursor);
     if s.companion {
+        // Re-arm native hover after the move loop. The next tick can then
+        // bring the balance bubble back once the pet is resting under the
+        // cursor, without relying on a synthetic DOM pointer event.
+        s.companion_hovered = false;
         if let Some(edge) = snap_edge(rect, cursor, &monitor) {
             let anchor_y = clamp_y(rect.y, rect.h, monitor.work);
             let target = shown_position(
@@ -1271,6 +1345,7 @@ pub async fn set_companion_mode(
     if !enabled {
         if s.companion {
             s.companion = false;
+            s.companion_hovered = false;
             s.companion_right = None;
             s.reveal_armed = true;
             s.hide_since = None;
@@ -1302,6 +1377,7 @@ pub async fn set_companion_mode(
         }
     };
     s.companion = true;
+    s.companion_hovered = false;
     s.companion_right = None;
     s.dragging = false;
     s.hide_since = None;
@@ -1743,5 +1819,66 @@ mod tests {
         assert!(companion_grows_left(&s));
         s.phase = DockPhase::DockedHidden;
         assert!(!companion_grows_left(&s));
+    }
+
+    #[test]
+    fn companion_hover_uses_fixed_whale_anchor_during_stage_resize() {
+        let m = mon(0, 0, 2560, 1600, 1.5);
+        let rest_w = px(COMPANION_REST_W_DIP, m.scale);
+        let peek_w = px(COMPANION_PEEK_W_DIP, m.scale);
+        let height = px(COMPACT_HEIGHT_DIP, m.scale);
+        let rect_at = |x: i32, y: i32, w: i32| Rect { x, y, w, h: height };
+        let mut s = DockState::new();
+        s.companion = true;
+
+        // Right-docked: growing left and shrinking right only changes the
+        // transparent stage's left edge. The whale stays at x=2464..2548.
+        s.phase = DockPhase::DockedShown;
+        s.edge = Some(DockEdge::Right);
+        let rest = shown_position(DockEdge::Right, m.work, rest_w, height, 254, m.scale);
+        let peek = shown_position(DockEdge::Right, m.work, peek_w, height, 254, m.scale);
+        let hit_rest = companion_hit_rect(&s, rect_at(rest.x, rest.y, rest_w), m.work, m.scale);
+        let hit_peek = companion_hit_rect(&s, rect_at(peek.x, peek.y, peek_w), m.work, m.scale);
+        assert_eq!(hit_rest, Rect { x: 2464, y: 305, w: 84, h: 60 });
+        assert_eq!(hit_peek, hit_rest);
+        // This is the real cursor position that exposed the Windows feedback
+        // loop: it remains inside the whale for both native widths.
+        let cursor = Point { x: 2481, y: 340 };
+        assert!(hit_rest.contains(cursor) && hit_peek.contains(cursor));
+        // Even the transient right-extended stage seen from WebView2 (stage
+        // moved while Windows resized it) must not move the native hit box.
+        let transient = rect_at(rest.x, rest.y, peek_w);
+        assert_eq!(companion_hit_rect(&s, transient, m.work, m.scale), hit_rest);
+
+        // Left-docked: both widths start at the shown rect's left edge.
+        s.edge = Some(DockEdge::Left);
+        let rest = shown_position(DockEdge::Left, m.work, rest_w, height, 254, m.scale);
+        let peek = shown_position(DockEdge::Left, m.work, peek_w, height, 254, m.scale);
+        let hit_rest = companion_hit_rect(&s, rect_at(rest.x, rest.y, rest_w), m.work, m.scale);
+        let hit_peek = companion_hit_rect(&s, rect_at(peek.x, peek.y, peek_w), m.work, m.scale);
+        assert_eq!(hit_rest, Rect { x: 12, y: 305, w: 84, h: 60 });
+        assert_eq!(hit_peek, hit_rest);
+
+        // Floating with room on the right keeps its left edge while growing.
+        s.phase = DockPhase::Floating;
+        s.edge = None;
+        s.companion_right = None;
+        let hit_rest = companion_hit_rect(&s, rect_at(1800, 254, rest_w), m.work, m.scale);
+        let hit_peek = companion_hit_rect(&s, rect_at(1800, 254, peek_w), m.work, m.scale);
+        assert_eq!(hit_rest, Rect { x: 1803, y: 305, w: 84, h: 60 });
+        assert_eq!(hit_peek, hit_rest);
+
+        // Floating near the right edge: the bubble opens leftward and the
+        // whale stays pinned to the rest stage's saved right edge (2496).
+        let rest_right = 2400 + rest_w;
+        s.companion_right = Some(rest_right);
+        let hit_rest = companion_hit_rect(&s, rect_at(2400, 254, rest_w), m.work, m.scale);
+        let peek_x = rest_right - peek_w;
+        let hit_peek = companion_hit_rect(&s, rect_at(peek_x, 254, peek_w), m.work, m.scale);
+        assert_eq!(hit_rest, Rect { x: 2409, y: 305, w: 84, h: 60 });
+        assert_eq!(hit_peek, hit_rest);
+        let cursor = Point { x: 2409, y: 340 };
+        assert!(hit_rest.contains(cursor) && hit_peek.contains(cursor));
+        assert!(!hit_rest.contains(Point { x: 2408, y: 340 }));
     }
 }

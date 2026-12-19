@@ -1097,17 +1097,6 @@ function petHoverEnter() {
   syncPetWindow();
 }
 
-async function petPointerOverWhale() {
-  try {
-    const p = await invoke('get_cursor_viewport');
-    const r = $('deepyPet').getBoundingClientRect();
-    return Number.isFinite(p.x) && Number.isFinite(p.y)
-      && p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
-  } catch (_) {
-    return false;
-  }
-}
-
 function petHoverLeave() {
   if (!isDeepy() || !petHovered) return;
   petHovered = false;
@@ -1115,21 +1104,20 @@ function petHoverLeave() {
   // has disappeared, otherwise the right/bottom edge clips it mid-transition.
   document.body.classList.remove('pet-peeking');
   if (petLeaveTimer) clearTimeout(petLeaveTimer);
-  petLeaveTimer = setTimeout(async () => {
+  petLeaveTimer = setTimeout(() => {
     petLeaveTimer = null;
     if (!isDeepy() || modalOpen || ctxOpen || petHovered || petDrag) return;
-    // Moving the native stage can emit a transient pointerleave while the
-    // cursor is still physically over the whale. Only the real OS cursor wins.
-    if (await petPointerOverWhale()) {
-      if (!isDeepy() || modalOpen || ctxOpen || petHovered) return;
-      petHovered = true;
-    }
     syncPetWindow();
   }, PET_HIDE_DELAY_MS);
 }
 
-$('deepyPet').addEventListener('pointerenter', petHoverEnter);
-$('deepyPet').addEventListener('pointerleave', petHoverLeave);
+// Hover is decided by the native controller against the whale's fixed screen
+// anchor. Resizing this transparent stage emits transient pointerleave/blur
+// events in WebView2, which must never feed back into the stage width.
+listen('companion-hover', (ev) => {
+  if (ev.payload) petHoverEnter();
+  else petHoverLeave();
+});
 
 $('deepyWhale').addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !isDeepy() || modalOpen || ctxOpen || petDrag) return;
@@ -1177,26 +1165,6 @@ $('deepyWhale').addEventListener('click', (e) => {
   if (!isDeepy() || performance.now() < suppressPetClickUntil) return;
   e.stopPropagation();
   DeepySkin.react('tickle');
-});
-
-window.addEventListener('blur', () => {
-  if (!isDeepy()) return;
-  if (petDrag && petDrag.moved) {
-    // The native drag owns cleanup of its gesture and stage size.
-    resetPetHover();
-    return;
-  }
-  petDrag = null;
-  const wasHovered = petHovered;
-  resetPetHover();
-  if (wasHovered) {
-    petLeaveTimer = setTimeout(() => {
-      petLeaveTimer = null;
-      syncPetWindow();
-    }, PET_HIDE_DELAY_MS);
-  } else {
-    syncPetWindow();
-  }
 });
 
 // Native window drag, coordinated by the Rust controller (snap, hover and
