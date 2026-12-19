@@ -217,7 +217,8 @@ const MODAL_SIZE = { w: 300, h: 150 };
 // Wide enough for the full context menu even when opened near the bottom of
 // an expanded card. Rust re-anchors the grown window inside the work area.
 const CTX_WINDOW_SIZE = { w: 300, h: 420 };
-const COLLAPSE_DURATION_MS = 180;
+const COLLAPSE_DURATION_MS = 300;
+const DETAIL_FADE_DURATION_MS = 200;
 
 let cfg = null;
 let balance = null;
@@ -447,14 +448,16 @@ async function collapseCard() {
         { left: px(to.left), top: px(to.top), width: px(to.width), height: px(to.height) },
       ], {
         duration: COLLAPSE_DURATION_MS,
-        easing: 'cubic-bezier(.22,.8,.24,1)',
+        // Start gently, accelerate through the middle, then settle into the
+        // compact card. The previous front-loaded curve felt almost instant.
+        easing: 'cubic-bezier(.4,0,.2,1)',
         fill: 'forwards',
       });
       if (detail && typeof detail.animate === 'function') {
         detailAnim = detail.animate([
           { opacity: 1, transform: 'translateY(0)' },
           { opacity: 0, transform: 'translateY(-4px)' },
-        ], { duration: 120, easing: 'ease-out', fill: 'forwards' });
+        ], { duration: DETAIL_FADE_DURATION_MS, easing: 'ease-out', fill: 'forwards' });
       }
       await cardAnim.finished.catch(() => {});
       if (detailAnim) await detailAnim.finished.catch(() => {});
