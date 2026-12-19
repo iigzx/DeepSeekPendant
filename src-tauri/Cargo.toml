@@ -1,6 +1,6 @@
 [package]
 name = "deepseek-pendant"
-version = "0.1.0"
+version = "0.1.3"
 description = "A tiny desktop pendant for DeepSeek account balance"
 authors = ["Kai"]
 edition = "2021"
