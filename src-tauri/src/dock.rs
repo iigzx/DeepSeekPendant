@@ -644,8 +644,8 @@ pub fn initialize(app: &AppHandle, shared: &DockShared) {
         }
         s.phase = DockPhase::DockedShown;
         s.edge = Some(edge);
-        s.monitor = Some(monitor);
         s.anchor_y = clamp_y(anchor_y, rect.h, monitor.work);
+        s.monitor = Some(monitor);
         s.reveal_armed = true;
         s.hide_since = None;
         s.animation = None;
@@ -1323,8 +1323,8 @@ pub async fn set_companion_mode(
         );
         s.phase = DockPhase::DockedShown;
         s.edge = Some(edge);
-        s.monitor = Some(monitor);
         s.anchor_y = clamp_y(anchor_y, actual.h, monitor.work);
+        s.monitor = Some(monitor);
         if let Err(e) = set_position(&win, target) {
             note_error(&mut s, format!("place companion on enable: {e}"));
         }
